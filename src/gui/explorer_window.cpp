@@ -1,6 +1,7 @@
 #include "explorer_window.h"
 
 #include "board_watcher.h"
+#include "desktop_wallpaper.h"
 #include "node_explorer_panel.h"
 #include "replay_controller.h"
 
@@ -99,6 +100,25 @@ ExplorerWindow::~ExplorerWindow()
     // rebuild in flight must not land on a half-destroyed window.
     if (watch_)
         watch_->shutdown();
+}
+
+bool ExplorerWindow::enterWallpaperMode()
+{
+    // A tool window keeps it off the taskbar and out of Alt-Tab: wallpaper is
+    // not something to switch to.
+    setWindowFlags(Qt::FramelessWindowHint | Qt::Tool);
+    show();
+    wallpaper_ = wallpaper::attach(this);
+    return wallpaper_;
+}
+
+bool ExplorerWindow::nativeEvent(const QByteArray& type, void* message, qintptr* result)
+{
+    // Explorer restarting destroys the layer this window was parented to, and
+    // the window with it is orphaned. Reattach once the shell is back.
+    if (wallpaper_ && static_cast<MSG*>(message)->message == wallpaper::taskbarCreatedMessage())
+        QTimer::singleShot(500, this, [this] { wallpaper::attach(this); });
+    return QWidget::nativeEvent(type, message, result);
 }
 
 void ExplorerWindow::setCounts(const QString& summary)

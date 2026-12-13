@@ -37,9 +37,14 @@ public:
     ExplorerWindow();
     ~ExplorerWindow() override;
 
+    // Drops the window into the desktop layer behind the icons and keeps it
+    // there across Explorer restarts. Returns false if the shell refused.
+    bool enterWallpaperMode();
+
 protected:
     void keyPressEvent(QKeyEvent* e) override;
     void changeEvent(QEvent* e) override;
+    bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override;
 
 private:
     void toggleFullScreen();
@@ -68,6 +73,8 @@ private:
     // returning to live shows the present at once rather than after the next
     // rebuild.
     AgentList live_;
+
+    bool wallpaper_ = false;
 };
 
 } // namespace cx::gui

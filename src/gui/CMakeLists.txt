@@ -3,6 +3,7 @@ cx_configure_rc(CX_GUI_RC "ClaudeExplorer" "ClaudeExplorer.exe" "Claude Explorer
 qt_add_executable(ClaudeExplorer WIN32
     main.cpp
     explorer_window.cpp
+    desktop_wallpaper.cpp
     board_watcher.cpp
     node_explorer_panel.cpp
     node_effects.cpp
