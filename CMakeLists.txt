@@ -23,6 +23,7 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 option(CX_WERROR    "Treat warnings as errors" OFF)
 option(CX_HARDENING "Apply the hardening flags" ON)
 option(CX_BUILD_GUI "Build the viewer" ON)
+option(CX_BUILD_TESTS "Build the viewer's tests, which need Qt Test" OFF)
 
 include(Warnings)
 include(Hardening)
@@ -71,6 +72,11 @@ add_subdirectory(src/hook)
 
 if(CX_BUILD_GUI)
     add_subdirectory(src/gui)
+
+    if(CX_BUILD_TESTS)
+        enable_testing()
+        add_subdirectory(tests)
+    endif()
 endif()
 
 message(STATUS "")

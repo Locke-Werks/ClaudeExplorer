@@ -56,7 +56,8 @@ namespace cx::hook {
 //   agentType  agent_type: "Explore", "workflow-subagent", a named agent
 //   toolUse    tool_use_id, PreToolUse and PostToolUse
 //   task       backgroundTaskId or taskId, PostToolUse only
-//   ttl        timeout_ms, PreToolUse on a Monitor only
+//   ttl        PreToolUse only: timeout_ms of a Monitor, delaySeconds of a
+//              ScheduleWakeup in milliseconds
 //
 // PostToolUse is a special case and does not mirror PreToolUse. A line is
 // written ONLY when the tool response carries a background task id, which is

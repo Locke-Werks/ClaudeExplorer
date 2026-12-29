@@ -159,6 +159,8 @@ void ReplayController::onPlayTick()
 
     if (std::vector<LoggedCall> calls = timeline_.callsBetween(from, t_); !calls.empty())
         emit toolCallsLogged(calls);
+    if (std::vector<AgentMessage> sent = timeline_.messagesBetween(from, t_); !sent.empty())
+        emit messagesSent(sent);
 }
 
 void ReplayController::goLive()

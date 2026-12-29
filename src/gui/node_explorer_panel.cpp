@@ -152,7 +152,7 @@ struct LegendRow {
     bool            rings = false;   // the NEEDS YOU halo
     bool            arc   = false;   // a run's progress
     bool            strip = false;   // the tool-family glyphs, in a row
-    int             edge  = 0;       // 1 a collision edge, 2 a shared-tree edge
+    int             edge  = 0;       // 1 a collision edge, 2 a shared-tree edge, 3 a message
     bool            context = false;   // a session's context ring
     bool            ghost   = false;   // a finished session's outline
 };
@@ -178,11 +178,13 @@ constexpr LegendRow kLegend[] = {
     { "task list",  true,  0.0, '#',  true,  1.0, kFg3,      kSurface },
     { "plan",       true,  0.0, '=',  true,  1.0, kFg3,      kSurface },
     { "context",    false, 6.0, '\0', false, 2.0, kFg2,      kSurface, false, false, false, 0, true },
+    { "in background", false, 6.0, '\0', true, 2.0, kFg3,     kSurface },
     { "stalled",    false, 6.0, '\0', false, 2.0, kFg4,      kSurface },
     { "finished",   false, 6.0, '\0', true,  1.0, kFg4,      kBlack,   false, false, false, 0, false, true },
     { "needs you",  false, 4.0, '\0', false, 2.0, kRed,      kSurface, true },
     { "same file",  false, 0.0, '\0', false, 1.0, kRed,      kBlack,   false, false, false, 1 },
     { "same repo",  false, 0.0, '\0', false, 1.0, kFg4,      kBlack,   false, false, false, 2 },
+    { "message",    false, 3.0, '\0', false, 1.0, kSuccess,  kSuccess, false, false, false, 3 },
 };
 
 // Edges between sessions. A collision is a dashed red hairline whose dashes
@@ -941,6 +943,7 @@ void NodeExplorerPanel::paintEvent(QPaintEvent*)
     }
 
     drawConflicts(p);
+    drawMessagePaths(p);
     drawLinks(p);
 
     // Largest first, so a small node is never hidden under a big one. The boxes
@@ -1336,18 +1339,21 @@ void NodeExplorerPanel::drawLabel(QPainter& p, const Node& n) const
                                        std::max(kLabelPad, view.width() - kLabelPad - adv));
         p.drawText(QPointF(x, c.y() + r + kLabelGap + fm.ascent()), cut);
 
-        // How long a stalled session has been silent, under its name, in the
-        // caption grey. Fades in with the stall rather than appearing.
-        if (n.kind == NodeKind::Session && n.stall > 0.01 && !n.idleText.isEmpty()) {
+        // How long a stalled session has been silent, or what a session waits on,
+        // under its name, in grey. The first fades in with the stall rather than
+        // appearing.
+        const bool     awaits  = !n.awaitText.isEmpty();
+        const QString& caption = awaits ? n.awaitText : n.idleText;
+        if (n.kind == NodeKind::Session && !caption.isEmpty() && (awaits || n.stall > 0.01)) {
             const QFont         small = theme::mono(9);
             const QFontMetricsF sfm(small);
-            const qreal         sadv = sfm.horizontalAdvance(n.idleText);
+            const qreal         sadv = sfm.horizontalAdvance(caption);
             const qreal         sx   = std::clamp(c.x() - sadv * 0.5, kLabelPad,
                                                   std::max(kLabelPad, view.width() - kLabelPad - sadv));
             p.setFont(small);
-            p.setPen(withAlpha(theme::c(kFg4), ink * n.stall));
+            p.setPen(awaits ? withAlpha(theme::c(kFg3), ink) : withAlpha(theme::c(kFg4), ink * n.stall));
             p.drawText(QPointF(sx, c.y() + r + kLabelGap + fm.height() + 1.0 + sfm.ascent()),
-                       n.idleText);
+                       caption);
         }
         return;
     }
@@ -1581,10 +1587,15 @@ void NodeExplorerPanel::drawLegend(QPainter& p) const
 
         if (r.edge != 0) {
             // Drawn with the canvas's own pens, so the sample is the thing.
-            p.setPen(r.edge == 1 ? collisionPen(kCollisionAlpha, 0.0)
-                                 : sharedTreePen(kSharedTreeAlpha));
+            p.setPen(r.edge == 1   ? collisionPen(kCollisionAlpha, 0.0)
+                     : r.edge == 2 ? sharedTreePen(kSharedTreeAlpha)
+                                   : QPen(withAlpha(theme::c(r.rim), 0.5), r.rimWidth));
             p.drawLine(QLineF(centre.x() - cell * 0.5 + 1.0, centre.y(),
                               centre.x() + cell * 0.5 - 1.0, centre.y()));
+            if (r.edge == 3) {
+                p.setPen(Qt::NoPen);
+                p.drawEllipse(centre, r.radius, r.radius);
+            }
         } else if (r.box) {
             const qreal h = kLegendBox * 0.5;
             p.drawRect(QRectF(centre.x() - h, centre.y() - h, kLegendBox, kLegendBox));

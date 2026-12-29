@@ -498,6 +498,7 @@ void paintSession(Node& n, AgentColumn column)
     n.fill      = theme::c(kSurface);
     n.rimWidth  = 2.0;
     n.attention = column == AgentColumn::NeedsYou;
+    n.dashed    = column == AgentColumn::Awaiting;
 
     switch (column) {
     case AgentColumn::NeedsYou:
@@ -507,6 +508,10 @@ void paintSession(Node& n, AgentColumn column)
     case AgentColumn::Working:
         n.rim        = theme::c(kFg2);
         n.labelColor = theme::c(kFg1);
+        break;
+    case AgentColumn::Awaiting:
+        n.rim        = theme::c(kFg3);
+        n.labelColor = theme::c(kFg2);
         break;
     case AgentColumn::Idle:
     case AgentColumn::Done:
@@ -899,8 +904,11 @@ bool NodeGraph::setBoard(const AgentList& board, bool animate)
         {
             Node&         s     = nodes_[si];
             const QString label = QString::fromStdString(card.name);
-            changed |= s.label != label || s.attention != (card.column == AgentColumn::NeedsYou);
-            s.label = label;
+            const QString awaits = QString::fromStdString(card.overdue ? card.attention : card.awaits);
+            changed |= s.label != label || s.attention != (card.column == AgentColumn::NeedsYou)
+                    || s.awaitText != awaits;
+            s.label     = label;
+            s.awaitText = awaits;
             paintSession(s, card.column);
 
             // Back from the dead: the same id reappeared within the linger.

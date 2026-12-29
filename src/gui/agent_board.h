@@ -39,9 +39,11 @@
 //                                   state, and is the only source that can
 //                                   without hooks installed.
 //
-// The one crossing: an unanswered Notification moves a card to NeedsYou whatever
-// the registry says, because a session waiting on a permission prompt still
-// reports itself busy.
+// Two crossings. An unanswered question moves a card to NeedsYou whatever the
+// registry says, because a session waiting on a permission prompt still reports
+// itself busy. And a session whose turn is over while something it started still
+// runs is Awaiting, although the registry goes on calling it busy for as long as
+// a subagent runs: see columnOf in agent_board.cpp.
 //
 // None of the three is documented, and the registry carries the CLI version that
 // wrote it. Treat every field as optional and every unknown value as information
@@ -51,6 +53,7 @@ namespace cx::gui {
 enum class AgentColumn {
     NeedsYou,   // asked a question, or wants permission
     Working,    // a turn in flight
+    Awaiting,   // turn over, waiting on something that is not the user
     Idle,       // alive, turn handed back
     Done,       // the process is gone
 };
@@ -77,12 +80,21 @@ struct RegistryEntry {
     std::int64_t  updatedAtMs       = 0;
     std::int64_t  statusUpdatedAtMs = 0;
 
+    // How other sessions reach this one: by its name, which it has had since
+    // nameSince, or by its inbox, a pipe that belongs to this one process.
+    std::int64_t  nameSinceMs = 0;
+    std::string   inbox;         // messagingSocketPath, "\\\\.\\pipe\\LOCAL\\cc-msg-..."
+
     // Observed on 2.1.270: "busy" while a turn is in flight, and "waiting" when
     // the session wants something, carrying waitingFor "input needed". Both
     // were read off live sessions rather than found in the CLI, so the set is
     // not known to be closed and neither test is an else for the other.
+    //
+    // Observed on 2.1.358: "busy" also after the turn for as long as a subagent
+    // runs, and "shell" after the turn while a command or a monitor does.
     bool busy() const { return status == "busy"; }
     bool waiting() const { return status == "waiting"; }
+    bool shell() const { return status == "shell"; }
 };
 
 // One line of events.jsonl, as written by cxhook. The shape is fixed in
@@ -119,7 +131,8 @@ struct AgentEvent {
     // PreToolUse on a Monitor only: how long that watch stays armed, in
     // milliseconds, off its own tool_input. The one thing on the machine that
     // says when a monitor stops, since it holds nothing open and rewrites
-    // nothing when it ends. Zero everywhere else.
+    // nothing when it ends. A ScheduleWakeup has its
+    // delay here. Zero everywhere else.
     std::int64_t ttlMs = 0;
 };
 
@@ -294,6 +307,10 @@ struct SessionFiles {
 // Single-threaded. BoardController owns one and only its worker touches it.
 class SessionFileReader {
 public:
+    // `root` is the folder with one folder for each project, Claude Code's own
+    // when empty.
+    explicit SessionFileReader(fs::path root = {}) : root_(std::move(root)) {}
+
     // `cwd` narrows the search for the session's directory to the one slug that
     // can hold it. Empty is allowed and costs a full scan.
     SessionFiles read(const std::string& sessionId, const fs::path& cwd);
@@ -308,6 +325,7 @@ private:
     const fs::path&              directoryFor(const std::string& sessionId, const fs::path& cwd);
     const std::vector<SubAgent>& journalFor(const fs::path& runDir, const std::string& runId);
 
+    const fs::path                               root_;
     std::unordered_map<std::string, fs::path>    dirs_;
     std::unordered_map<std::string, SubAgent>    metas_;      // by agent id
     std::unordered_map<std::string, WorkflowRun> finished_;   // by run id
@@ -340,6 +358,18 @@ struct AgentCard {
     // one line the card draws in red and a question somebody has already
     // answered must not go on being asked from Working.
     std::string attention;   // NeedsYou only
+    // NeedsYou only because its background commands took too long. `attention`
+    // names them, and the canvas shows it.
+    bool overdue = false;
+
+    // What it waits on instead: "waiting on background work: 2 agents, 1
+    // monitor". Awaiting only.
+    std::string awaits;
+
+    // In NeedsYou for nothing but Claude Code's notice that a minute has passed
+    // without input. A session whose background work has just ended looks like
+    // this until it wakes up: see AttentionWatch.
+    bool idleNotice = false;
 
     // What the session has running underneath it. A subagent is not a card of
     // its own: it has no process, no window and no prompt to answer, so there
@@ -400,11 +430,28 @@ using AgentList = std::vector<AgentCard>;
 // than the event log's window therefore falls away on its own.
 //
 // Ordering within a column is most recently active first.
+//
+// `nowMs` decides what still runs. Zero is the time of the call.
 AgentList buildBoard(const std::vector<RegistryEntry>&  registry,
                      const std::vector<AgentEvent>&     events,
                      const std::vector<SessionFiles>&   files,
                      const std::vector<BackgroundJob>&  jobs,
-                     const std::vector<PlanDoc>&        plans);
+                     const std::vector<PlanDoc>&        plans,
+                     std::int64_t                       nowMs = 0);
+
+// How long after the end of a turn a background command alone keeps its session
+// from waiting for the user. A build and a server that was started for the user
+// to look at cannot be told apart, so neither may do it for ever.
+inline constexpr std::int64_t kCommandAwaitMs = 60 * 60 * 1000;
+
+// How long a subagent may be silent and still count as running, when the
+// registry does not say so itself. One that an API error ended logs no stop. The
+// longest silence of a live one in nine hours of log was 203 seconds.
+inline constexpr std::int64_t kAgentQuietMs = 5 * 60 * 1000;
+
+// How long a session gets to wake up after its background work has ended, before
+// the notice that it is idle counts. A woken one takes half a second.
+inline constexpr std::int64_t kWakeMs = 3000;
 
 // How many tool calls a card keeps. Bounds the list; how long each is drawn is
 // a separate question, answered by whoever draws it.

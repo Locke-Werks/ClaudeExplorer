@@ -495,6 +495,12 @@ int receiveBody()
         if (const std::int64_t ttl = intField(payload.find("tool_input"), "timeout_ms"); ttl > 0)
             record.emplace_back("ttl", json::makeInt(ttl));
     }
+    // When a session wakes itself up, for the same reason. The call is in the text
+    // as well, but cut when the prompt in it is long.
+    if (preTool && tool == "ScheduleWakeup") {
+        if (const std::int64_t s = intField(payload.find("tool_input"), "delaySeconds"); s > 0 && s <= 86400)
+            record.emplace_back("ttl", json::makeInt(s * 1000));
+    }
 
     const fs::path log = eventLogPath();
     if (log.empty())

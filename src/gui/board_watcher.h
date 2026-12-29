@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agent_board.h"
+#include "message_finder.h"
 #include "transcript_usage.h"
 
 #include <QObject>
@@ -48,6 +49,10 @@ signals:
     // calls made after the watcher started.
     void toolCallsLogged(const std::vector<cx::gui::LoggedCall>& calls);
 
+    // Messages delivered since the last emission, oldest first. After the
+    // boardReady of the same rebuild, so both ends are known by then.
+    void messagesSent(const std::vector<cx::gui::AgentMessage>& messages);
+
 private:
     void run();
     void buildAndPost();
@@ -59,11 +64,13 @@ private:
     void* cancel_ = nullptr;
     void* wake_   = nullptr;
 
-    // Neither is thread-safe, and neither needs to be: only the worker touches
+    // None is thread-safe, and none needs to be: only the worker touches
     // them, and there is exactly one worker.
     SessionFileReader sessions_;
     TaskReader        tasks_;
     TranscriptUsageReader usage_;
+    MessageFinder     messages_;
+    bool              messagePending_ = false;
 
     // takeNewCalls' cursor. Starts at the worker's start time.
     std::int64_t          loggedUpToMs_ = 0;

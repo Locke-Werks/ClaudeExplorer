@@ -10,11 +10,13 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cstdlib>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -481,6 +483,30 @@ struct Building {
     bool        notifying = false;
     std::string notice;
 
+    // What was asked and not answered yet, the newest last, and by whom: a
+    // subagent, or empty for the session itself. A session goes on without its
+    // subagent, so only the subagent's next step answers it. `notifying` and
+    // `notice` are the last of these.
+    std::vector<std::pair<std::string, std::string>> questions;
+
+    // The session's own last word was that its turn ended. False after an
+    // interrupted turn, which ends without saying so. A session that is woken by
+    // its background work logs a prompt first.
+    bool         turnOver   = false;
+    std::int64_t turnOverMs = 0;
+
+    bool         registryBusy  = false;   // `busy` has a job's word in it as well
+    bool         registryShell = false;
+    std::int64_t wakeAtMs      = 0;       // when a scheduled wakeup is due
+    std::int64_t statusUpdatedAtMs = 0;
+
+    // Tasks that were told to stop, or whose process is gone. A monitor leaves no
+    // other trace of it.
+    std::unordered_set<std::string> stoppedTasks;
+    std::unordered_set<std::string> openedTasks;
+
+    std::int64_t agentEndedMs = 0;   // when a subagent last finished
+
     // Subagents by agent_id, so an event and a meta file can arrive in either
     // order and land on the same one. The card's vector is built from this at
     // the end, once there is something to sort by.
@@ -510,6 +536,9 @@ void applyRegistry(Building& b, const RegistryEntry& e)
     b.card.pid          = e.pid;
     b.card.startedAtMs  = e.startedAtMs;
     b.busy              = e.busy();
+    b.registryBusy      = e.busy();
+    b.registryShell     = e.shell();
+    b.statusUpdatedAtMs = e.statusUpdatedAtMs;
     b.waiting           = e.waiting();
     b.waitingFor        = e.waitingFor;
 
@@ -532,13 +561,73 @@ std::string toolLine(const AgentEvent& ev)
     return line + ev.detail;
 }
 
-// The session moved on, so whatever it stopped to ask has been dealt with.
-// Both halves of the question go together: the flag decides the column and the
-// text is what the card says while it is there.
-void answered(Building& b)
+// `agent`, or the session itself when that is empty, moved on, so whatever it
+// stopped to ask has been dealt with.
+void answered(Building& b, const std::string& agent)
 {
+    std::erase_if(b.questions, [&](const auto& q) { return q.first == agent; });
+    b.notifying = !b.questions.empty();
+    b.notice    = b.notifying ? b.questions.back().second : std::string();
+}
+
+// What Claude Code says when a minute has passed without input. It says so also
+// while a command or a monitor of the session runs. Every other text is taken
+// for a question: the log does not have the notification's type.
+bool isIdleNotice(const std::string& text) { return text == "Claude is waiting for your input"; }
+
+void notified(Building& b, const AgentEvent& ev)
+{
+    // A question that still stands is what the session waits for.
+    if (b.notifying && !isIdleNotice(b.notice) && isIdleNotice(ev.detail))
+        return;
+    answered(b, ev.agentId);
+    b.questions.emplace_back(ev.agentId, ev.detail);
+    b.notice    = ev.detail;
+    b.notifying = true;
+}
+
+// The process behind the session is another one than before, or none. What the
+// last one ran ended with it, without a line in the log.
+void restarted(Building& b)
+{
+    b.turnOver = false;
+    b.wakeAtMs = 0;
+    b.questions.clear();
     b.notifying = false;
     b.notice.clear();
+    b.stoppedTasks.insert(b.openedTasks.begin(), b.openedTasks.end());
+    for (auto& [id, a] : b.agents) {
+        if (a.state == AgentState::Running)
+            a.state = AgentState::Finished;
+    }
+}
+
+// A stop that fails leaves its task running and unmentioned. That way round the
+// card asks for the user, who can see for themselves.
+void stopTask(Building& b, const AgentEvent& ev)
+{
+    if (ev.tool != "TaskStop" || ev.detail.empty())
+        return;
+    b.stoppedTasks.insert(ev.detail);
+    if (const auto at = b.agents.find(ev.detail); at != b.agents.end())
+        at->second.state = AgentState::Finished;
+    answered(b, ev.detail);
+}
+
+void scheduleWakeup(Building& b, const AgentEvent& ev)
+{
+    if (ev.tool != "ScheduleWakeup")
+        return;
+    // An older cxhook logs no ttl for it. Its text is the call as JSON, cut when
+    // the prompt in it is long, so the field is searched for rather than parsed.
+    // Inside a string its quotes would be escaped.
+    constexpr std::string_view key   = "\"delaySeconds\":";
+    std::int64_t               delay = ev.ttlMs / 1000;
+    if (const std::size_t at = ev.text.find(key); delay == 0 && at != std::string::npos) {
+        const char* from = ev.text.data() + at + key.size();
+        std::from_chars(from, ev.text.data() + ev.text.size(), delay);
+    }
+    b.wakeAtMs = delay > 0 ? ev.tsMs + std::clamp<std::int64_t>(delay, 60, 3600) * 1000 : 0;
 }
 
 // File the call on the card, newest last, oldest dropped past the cap.
@@ -629,6 +718,9 @@ void applyEvent(Building& b, const AgentEvent& ev)
         b.card.cwd = ev.cwd;
     b.card.lastActivityMs = std::max(b.card.lastActivityMs, ev.tsMs);
 
+    if (ev.event == "PostToolUse" && !ev.task.empty())
+        b.openedTasks.insert(ev.task);
+
     // A subagent's tool calls carry its parent's session_id and nothing else to
     // tell them apart, so anything naming an agent is filed under that agent
     // and never touches the card's own line. Without this, a session running
@@ -636,11 +728,18 @@ void applyEvent(Building& b, const AgentEvent& ev)
     // session itself is doing, which is the one thing the card claims to say.
     if (!ev.agentId.empty()) {
         SubAgent& a = agentFor(b, ev);
+        if (ev.event == "Notification") {
+            notified(b, ev);
+            return;
+        }
+        answered(b, ev.agentId);
+        stopTask(b, ev);
         if (ev.event == "SubagentStart") {
             a.state       = AgentState::Running;
             a.startedAtMs = ev.tsMs;
         } else if (ev.event == "SubagentStop") {
-            a.state = AgentState::Finished;
+            a.state        = AgentState::Finished;
+            b.agentEndedMs = ev.tsMs;
         } else if (ev.event == "PreToolUse") {
             if (std::string line = toolLine(ev); !line.empty())
                 a.activity = std::move(line);
@@ -665,16 +764,23 @@ void applyEvent(Building& b, const AgentEvent& ev)
             b.card.activity = std::move(line);
         rememberTool(b, ev);
         rememberWrite(b, ev);
-        answered(b);
+        stopTask(b, ev);
+        scheduleWakeup(b, ev);
+        answered(b, {});
+        b.turnOver = false;
     } else if (ev.event == "UserPromptSubmit") {
         if (!ev.detail.empty())
             b.card.prompt = ev.detail;
-        answered(b);
+        answered(b, {});
+        b.turnOver = false;
     } else if (ev.event == "Notification") {
-        b.notice    = ev.detail;
-        b.notifying = true;
+        notified(b, ev);
     } else if (ev.event == "Stop") {
-        answered(b);
+        answered(b, {});
+        b.turnOver   = true;
+        b.turnOverMs = ev.tsMs;
+    } else if (ev.event == "SessionEnd" || (ev.event == "SessionStart" && ev.detail != "compact")) {
+        restarted(b);
     }
 }
 
@@ -932,10 +1038,157 @@ int columnRank(AgentColumn c)
     switch (c) {
     case AgentColumn::NeedsYou: return 0;
     case AgentColumn::Working:  return 1;
-    case AgentColumn::Idle:     return 2;
-    case AgentColumn::Done:     return 3;
+    case AgentColumn::Awaiting: return 2;
+    case AgentColumn::Idle:     return 3;
+    case AgentColumn::Done:     return 4;
     }
-    return 4;
+    return 5;
+}
+
+// Grouped by column in display order, then most recently active first. The
+// session id breaks the tie so a refresh that changed nothing redraws the
+// board in the order it was already in.
+void sortCards(AgentList& cards)
+{
+    std::sort(cards.begin(), cards.end(), [](const AgentCard& a, const AgentCard& b) {
+        const int ra = columnRank(a.column);
+        const int rb = columnRank(b.column);
+        if (ra != rb)
+            return ra < rb;
+        if (a.lastActivityMs != b.lastActivityMs)
+            return a.lastActivityMs > b.lastActivityMs;
+        return a.sessionId < b.sessionId;
+    });
+}
+
+std::string counted(int n, const char* one)
+{
+    return std::to_string(n) + " " + one + (n == 1 ? "" : "s");
+}
+
+// When the last of a session's background work ended, as far as anything says.
+std::int64_t workEndedMs(const Building& b, std::int64_t nowMs)
+{
+    std::int64_t last = b.agentEndedMs;
+    for (const BackgroundTask& t : b.card.tasks) {
+        if (b.openedTasks.contains(t.id) && !t.live(nowMs))
+            last = std::max(last, t.kind == TaskKind::Monitor && t.expiresAtMs <= nowMs ? t.expiresAtMs
+                                                                                        : t.lastOutputMs);
+    }
+    return b.wakeAtMs <= nowMs ? std::max(last, b.wakeAtMs) : last;
+}
+
+// What a session left running when its turn ended.
+struct Running {
+    std::string work;       // "2 agents, 1 monitor"; empty when nothing surely runs
+    int         commands = 0;
+    bool        late     = false;   // commands alone, for longer than they may
+};
+
+// Only what there is evidence for that it runs now. In doubt it is not counted,
+// because the card then says that the session waits for the user, which costs a
+// look; the other way round a question goes unseen.
+Running runningOf(const Building& b, std::int64_t nowMs)
+{
+    const auto recent = [nowMs](std::int64_t atMs, std::int64_t limitMs) {
+        return atMs > 0 && nowMs - atMs <= limitMs && atMs - nowMs <= limitMs;
+    };
+
+    int                             agents = 0, monitors = 0;
+    std::unordered_set<std::string> runs;
+    for (const SubAgent& a : b.card.agents) {
+        if (a.state != AgentState::Running || !(b.registryBusy || recent(a.lastActivityMs, kAgentQuietMs)))
+            continue;
+        if (a.workflowRun.empty())
+            ++agents;
+        else
+            runs.insert(a.workflowRun);
+    }
+
+    Running out;
+    for (const BackgroundTask& t : b.card.tasks) {
+        if (b.stoppedTasks.contains(t.id) || !t.live(nowMs))
+            continue;
+        if (t.kind == TaskKind::Monitor)
+            ++monitors;
+        else if (t.kind == TaskKind::Shell)
+            ++out.commands;
+    }
+    // The registry says that one runs, and the log or the files do not name it.
+    if (b.registryShell && monitors == 0 && out.commands == 0)
+        out.commands = 1;
+
+    std::string& work = out.work;
+    const auto   add  = [&work](int n, const char* one) {
+        if (n > 0)
+            work += (work.empty() ? "" : ", ") + counted(n, one);
+    };
+    add(agents, "agent");
+    add(static_cast<int>(runs.size()), "workflow");
+    add(monitors, "monitor");
+    add(b.wakeAtMs > nowMs ? 1 : 0, "scheduled wakeup");
+    out.late = work.empty() && out.commands > 0
+            && !recent(b.turnOver ? b.turnOverMs : b.statusUpdatedAtMs, kCommandAwaitMs);
+    if (!out.late)
+        add(out.commands, "background command");
+    return out;
+}
+
+// Which column a card is in, and what it says there. The one place that decides
+// it: the canvas, the replay and the notifications go by the result.
+//
+// First match wins. One chain rather than independent flags, because the flags
+// disagree constantly: a session sitting on a permission prompt still reports
+// itself busy, and the loudest true thing is the one worth putting on the card.
+//
+// Every rung above Done needs a live registry entry. A hook cannot report that
+// its session died, so a question left hanging by a killed session is not a
+// question anyone can answer.
+void columnOf(Building& b, std::int64_t nowMs)
+{
+    AgentCard& c = b.card;
+    if (!c.live) {
+        c.column = AgentColumn::Done;
+        return;
+    }
+
+    // A "waiting" status counts on its own, not only through waitingFor. The two
+    // travel together on every sample seen, but they are separate fields written
+    // by something this does not control, and a session that says it is waiting
+    // belongs in front of someone whether or not it also said what for.
+    const bool idle = b.notifying && isIdleNotice(b.notice);
+    if ((b.notifying && !idle) || b.waiting || !b.waitingFor.empty()) {
+        c.column    = AgentColumn::NeedsYou;
+        c.attention = (b.notifying && !b.notice.empty() && (!idle || b.waitingFor.empty())) ? b.notice : b.waitingFor;
+        return;
+    }
+
+    if (b.turnOver || b.registryShell) {
+        const Running running = runningOf(b, nowMs);
+        if (!running.work.empty()) {
+            c.column = AgentColumn::Awaiting;
+            c.awaits = "waiting on background work: " + running.work;
+            return;
+        }
+        if (running.late) {
+            c.column    = AgentColumn::NeedsYou;
+            c.attention = "waiting for you, " + counted(running.commands, "background command") + " still running";
+            c.overdue   = true;
+            return;
+        }
+    }
+
+    // Work that has just ended is about to wake the session. The old notice does
+    // not count until it had the time to.
+    const std::int64_t ended  = b.turnOver ? workEndedMs(b, nowMs) : 0;
+    const bool         waking = ended > b.turnOverMs && nowMs - ended < kWakeMs;
+    if (idle && !waking) {
+        c.column     = AgentColumn::NeedsYou;
+        c.attention  = b.notice;
+        c.idleNotice = true;
+    } else {
+        c.column = b.busy ? AgentColumn::Working : AgentColumn::Idle;
+    }
 }
 
 } // namespace
@@ -996,6 +1249,8 @@ std::vector<RegistryEntry> readRegistry(const fs::path& sessionsDir)
         e.startedAtMs       = intField(&doc, "startedAt");
         e.updatedAtMs       = intField(&doc, "updatedAt");
         e.statusUpdatedAtMs = intField(&doc, "statusUpdatedAt");
+        e.nameSinceMs       = intField(&doc, "nameSince");
+        e.inbox             = stringField(&doc, "messagingSocketPath");
 
         const std::string cwd = stringField(&doc, "cwd");
         if (!cwd.empty())
@@ -1106,7 +1361,7 @@ const fs::path& SessionFileReader::directoryFor(const std::string& sessionId,
     if (sessionId.empty() || cwd.empty())
         return kNone;
 
-    const fs::path root = sessionDataRoot();
+    const fs::path root = root_.empty() ? sessionDataRoot() : root_;
     if (root.empty())
         return kNone;
 
@@ -1304,8 +1559,14 @@ AgentList buildBoard(const std::vector<RegistryEntry>&  registry,
                      const std::vector<AgentEvent>&     events,
                      const std::vector<SessionFiles>&   files,
                      const std::vector<BackgroundJob>&  jobs,
-                     const std::vector<PlanDoc>&        plans)
+                     const std::vector<PlanDoc>&        plans,
+                     std::int64_t                       nowMs)
 {
+    if (nowMs == 0)
+        nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::system_clock::now().time_since_epoch())
+                    .count();
+
     std::vector<Building>                        build;
     std::unordered_map<std::string, std::size_t> byKey;
     build.reserve(registry.size() + 8);
@@ -1421,62 +1682,20 @@ AgentList buildBoard(const std::vector<RegistryEntry>&  registry,
     for (Building& b : build) {
         AgentCard& c = b.card;
 
-        // First match wins. One chain rather than three independent flags,
-        // because the flags disagree constantly: a session sitting on a
-        // permission prompt still reports itself busy, and the loudest true
-        // thing is the one worth putting on the card.
-        //
-        // Every rung above Done needs a live registry entry. A Notification is
-        // the only thing the event log can say about a column, and it can only
-        // ever say it about a session that is still there to answer: a hook
-        // cannot report that its session died, so a question left hanging by a
-        // killed session is not a question anyone can answer.
-        // A "waiting" status counts on its own, not only through waitingFor.
-        // The two travel together on every sample seen, but they are separate
-        // fields written by something this does not control, and a session that
-        // says it is waiting belongs in front of someone whether or not it also
-        // said what for.
-        if (c.live && (b.notifying || b.waiting || !b.waitingFor.empty()))
-            c.column = AgentColumn::NeedsYou;
-        else if (c.live && b.busy)
-            c.column = AgentColumn::Working;
-        else if (c.live)
-            c.column = AgentColumn::Idle;
-        else
-            c.column = AgentColumn::Done;
-
-        // Only a card in NeedsYou has something to say here, and it says it in
-        // red, so a line left over from a question that was answered is a card
-        // shouting for someone who is no longer needed. The notice is what the
-        // Notification asked for while it stands; waitingFor is the registry's
-        // own account of what it wants, and it is all there is when the column
-        // was decided without a Notification.
-        if (c.column == AgentColumn::NeedsYou)
-            c.attention = (b.notifying && !b.notice.empty()) ? b.notice : b.waitingFor;
         // Claude Code derives a session's own name and rewrites it as the work
         // changes topic. The folder is the fallback, and it is the whole
         // answer for a background job, which never gets one.
         if (c.name.empty())
             c.name = leafName(c.cwd);
 
-        foldAgents(b, c.column == AgentColumn::Done);
+        // Before the column, which depends on what still runs.
+        foldAgents(b, !c.live);
+        columnOf(b, nowMs);
 
         cards.push_back(std::move(c));
     }
 
-    // Grouped by column in display order, then most recently active first. The
-    // session id breaks the tie so a refresh that changed nothing redraws the
-    // board in the order it was already in.
-    std::sort(cards.begin(), cards.end(), [](const AgentCard& a, const AgentCard& b) {
-        const int ra = columnRank(a.column);
-        const int rb = columnRank(b.column);
-        if (ra != rb)
-            return ra < rb;
-        if (a.lastActivityMs != b.lastActivityMs)
-            return a.lastActivityMs > b.lastActivityMs;
-        return a.sessionId < b.sessionId;
-    });
-
+    sortCards(cards);
     return cards;
 }
 

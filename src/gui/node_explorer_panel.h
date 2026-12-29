@@ -1,6 +1,7 @@
 #pragma once
 
 #include "agent_board.h"
+#include "agent_message.h"
 #include "conflict_edges.h"
 #include "node_graph.h"
 
@@ -66,6 +67,14 @@ public:
     // waiting. Nothing happens if the session is not on the canvas.
     void ripple(const std::string& sessionId);
 
+    // One green dot for each message, from the sender's disc to the receiver's,
+    // once. Dropped while the canvas is hidden, like the tool calls. One whose
+    // ends are not both on the canvas shows nothing.
+    void showMessages(const std::vector<AgentMessage>& messages);
+
+    // Messages on their way or waiting for their turn. Zero on a still canvas.
+    std::size_t messagesInFlight() const { return flights_.size(); }
+
     // A line of text in the notice style that holds briefly and fades.
     void flash(const QString& text);
 
@@ -121,6 +130,13 @@ private:
     void onFxTick();
     void startFx();
 
+    // The path of each message, under the discs. Its dot is drawEffects' job.
+    void drawMessagePaths(QPainter& p) const;
+
+    struct Flight {
+        std::string from, to;
+        qint64      bornMs = 0;   // on fxClock_; ahead of it while it waits
+    };
     struct Ripple {
         std::string sessionId;
         qint64      bornMs = 0;   // on fxClock_
@@ -189,6 +205,7 @@ private:
     qint64              logLastMs_ = 0;
 
     std::vector<Ripple> ripples_;
+    std::vector<Flight> flights_;
     QString             flashText_;
     qint64              flashBornMs_ = 0;
     QTimer*             fxTick_ = nullptr;

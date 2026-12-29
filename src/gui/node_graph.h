@@ -202,7 +202,7 @@ struct Node {
 
     // A monitor is drawn with a broken rim. It is armed rather than working:
     // nothing is running between its events, and a solid box would claim
-    // otherwise.
+    // otherwise. So is a session that waits on its background work.
     bool dashed = false;
 
     // The text drawn for this node, in logical pixels, as the panel last
@@ -220,6 +220,10 @@ struct Node {
     bool    stalled  = false;
     qreal   stall    = 0.0;
     QString idleText;            // "idle 14m", drawn under the name while stalled
+
+    // Sessions only: what it waits on instead of the user, drawn in the same
+    // place. Empty in every column but Awaiting.
+    QString awaitText;
 
     // Sessions only: how full the context window is, 0..1. Negative draws no
     // ring. `context` eases toward `contextTarget`, so a turn that adds 20k

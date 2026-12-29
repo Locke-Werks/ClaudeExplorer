@@ -75,6 +75,7 @@ ExplorerWindow::ExplorerWindow()
     connect(replay_, &ReplayController::boardReady, canvas_, &NodeExplorerPanel::setBoard);
     connect(replay_, &ReplayController::toolCallsLogged, canvas_,
             &NodeExplorerPanel::addToolCalls);
+    connect(replay_, &ReplayController::messagesSent, canvas_, &NodeExplorerPanel::showMessages);
     connect(replay_, &ReplayController::returnedLive, this, [this] { canvas_->setBoard(live_); });
 
     watch_ = new BoardWatcher(this);
@@ -88,9 +89,15 @@ ExplorerWindow::ExplorerWindow()
                 if (!replay_->active())
                     canvas_->addToolCalls(calls);
             });
+    connect(watch_, &BoardWatcher::messagesSent, this,
+            [this](const std::vector<AgentMessage>& messages) {
+                if (!replay_->active())
+                    canvas_->showMessages(messages);
+            });
     // Straight from the watcher, not through replay: someone scrubbing the
     // last hour still wants to hear about a session stopping now.
-    connect(watch_, &BoardWatcher::boardReady, attention_, &AttentionWatch::setBoard);
+    connect(watch_, &BoardWatcher::boardReady, attention_,
+            [this](const AgentList& board) { attention_->setBoard(board); });
     watch_->start();
 }
 

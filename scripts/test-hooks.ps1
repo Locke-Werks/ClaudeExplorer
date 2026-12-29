@@ -216,6 +216,15 @@ try {
         Check 'the line carries the summary' { $line.detail -eq 'C:\tmp\x.txt' }
     }
 
+    $payload = '{"hook_event_name":"PreToolUse","session_id":"test-session",' +
+               '"cwd":"C:\\tmp","tool_name":"ScheduleWakeup",' +
+               '"tool_input":{"delaySeconds":1200,"prompt":"x"},"tool_use_id":"toolu_2"}'
+    $payload | & $Exe | Out-Null
+    if (Test-Path $log) {
+        $line = (Get-Content $log -Tail 1 | ConvertFrom-Json)
+        Check 'a wakeup carries its delay' { $line.ttl -eq 1200000 }
+    }
+
     # Garbage on stdin is a dropped line, never a non-zero exit: Claude Code
     # reads exit 2 from a PreToolUse hook as "block this tool call".
     'not json at all' | & $Exe | Out-Null

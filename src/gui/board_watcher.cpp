@@ -1,5 +1,7 @@
 #include "board_watcher.h"
 
+#include "claude_files.h"
+
 #include <QDateTime>
 
 #include <windows.h>
@@ -23,6 +25,10 @@ constexpr DWORD kSettleMs = 150;
 // look live; two updates a second reads as live and costs a fraction of what
 // rebuilding on every hook write did.
 constexpr DWORD kMinRebuildGapMs = 500;
+
+// While a message is under way. What says that it arrived is written to a file
+// neither watch covers, and five seconds later it is not news.
+constexpr DWORD kMessagePollMs = 500;
 
 constexpr DWORD kWatchFlags =
     FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
@@ -116,7 +122,7 @@ private:
 
 } // namespace
 
-BoardWatcher::BoardWatcher(QObject* parent) : QObject(parent)
+BoardWatcher::BoardWatcher(QObject* parent) : QObject(parent), messages_(cf::claudeHome())
 {
     // Manual reset on both: a signal raised while the worker is between waits
     // has to still be there when it comes back.
@@ -200,7 +206,8 @@ void BoardWatcher::run()
 
     bool stop = false;
     while (!stop) {
-        const DWORD fired = WaitForMultipleObjects(count, handles, FALSE, kPollMs);
+        const DWORD fired = WaitForMultipleObjects(count, handles, FALSE,
+                                                   messagePending_ ? kMessagePollMs : kPollMs);
         if (fired == WAIT_TIMEOUT) {
             buildAndPost();
             continue;
@@ -278,7 +285,7 @@ void BoardWatcher::buildAndPost()
             readSession(job.sessionId, job.cwd);
     }
 
-    AgentList board = buildBoard(registry, events, files, jobs, readPlans(kPlanWindowMs));
+    AgentList board = buildBoard(registry, events, files, jobs, readPlans(kPlanWindowMs), now);
 
     // Only sessions the canvas draws: a finished one's transcript is history.
     for (AgentCard& card : board) {
@@ -290,11 +297,20 @@ void BoardWatcher::buildAndPost()
         card.transcriptMs    = u.writeMs;
     }
 
+    MessageLook sent = messages_.look(events, registry, board, now);
+    messagePending_  = sent.pending;
+
     // Emitted from inside the posted lambda, so the signal runs on the GUI
     // thread as a direct call and the list never crosses as a queued argument.
     QMetaObject::invokeMethod(
         this, [this, board = std::move(board)] { emit boardReady(board); },
         Qt::QueuedConnection);
+
+    if (!sent.messages.empty()) {
+        QMetaObject::invokeMethod(
+            this, [this, messages = std::move(sent.messages)] { emit messagesSent(messages); },
+            Qt::QueuedConnection);
+    }
 
     std::vector<LoggedCall> calls = takeNewCalls(events, loggedUpToMs_, loggedAtMark_);
     if (!calls.empty()) {

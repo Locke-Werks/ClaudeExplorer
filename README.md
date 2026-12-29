@@ -72,6 +72,8 @@ done.** Press `K` if you want the key on screen; it is on by default.
 | grey dotted edge | two sessions writing in the same repository, different files |
 | arc inside a session's rim | how full its context window is |
 | dim, breathing rim | a session marked running that has gone quiet |
+| grey dashed rim on a session | its turn is over and it is waiting on its own background work, named under it |
+| green dot travelling along a line | a message one session sent another, once it was delivered |
 | dashed outline | a session that finished in the last three minutes |
 
 **A solid rim means something is executing this instant. A broken rim means
@@ -91,6 +93,17 @@ disc throwing off a smaller one for a subagent, a plug for anything over MCP,
 and the plain dot for the rest. The label beside it names the exact tool.
 
 A session with two hairline rings around it has stopped and is waiting for you.
+One that ended its turn while its own subagents, shells, monitors or a scheduled
+wakeup still run is not: it gets a grey dashed rim and a line saying what it
+waits for, and raises no alert. A question or a permission prompt always counts
+as waiting for you, whatever runs beside it, and so does a session that has had
+nothing but a background shell to wait for in the past hour.
+
+A green dot goes from one session to another when a message between them has
+arrived. It is drawn only when the sender's transcript confirms the delivery and
+the recipient is certainly one session on the canvas: when two share the name,
+nothing is drawn.
+
 The only other red on the canvas is an edge between two sessions that are both
 writing the same file, which neither of them can see and which ends with one
 silently overwriting the other. Its dashes creep and the rings never move, so
@@ -160,10 +173,14 @@ the playhead sits, the five-minute marks, and how busy each stretch was. The
 live view keeps reading underneath, and `L` puts it straight back.
 
 A replayed board goes through the same graph as a live one, so it looks the
-same. It is rebuilt from the log alone: which sessions were open, what each was
+same. It is rebuilt from the log: which sessions were open, what each was
 running, the subagents and their state, the tool call in flight, shells and
-monitors with their commands, and which sessions were waiting on you. Without
-the hooks there is nothing to replay.
+monitors with their commands, and which sessions were waiting on you or on their
+own background work. Without the hooks there is nothing to replay.
+
+Messages between sessions travel while the replay plays forward, confirmed from
+the transcripts as they are live. One to a session that has closed since is left
+out, and so is one whose recipient the names of today cannot settle.
 
 Some things leave no history and are left off rather than drawn from the
 present: task lists, plans, workflow progress, terminal output, and the
@@ -180,7 +197,7 @@ sources, and what each one can and cannot say decides what ends up on screen.
 |---|---|
 | `~/.claude/sessions/<pid>.json` | Claude Code's live registry. The only thing that knows a session exists, and the only thing still true after one is killed without warning |
 | `~/.claude/projects/<slug>/<id>/` | a subagent's type and description, and which workflow run and phase it belongs to |
-| `~/.claude/projects/<slug>/<id>.jsonl` | the transcript. Only its tail is read, and only when it has changed: the context used by the last turn, and when the session last wrote anything |
+| `~/.claude/projects/<slug>/<id>.jsonl` | the transcript. Only its tail is read, and only when it has changed: the context used by the last turn, when the session last wrote anything, and whether a message it sent was delivered |
 | `%TEMP%\claude\<slug>\<id>\tasks\` | one file per background shell and monitor, holding its output as it arrives |
 | `~/.claude/tasks/<id>/` | the task list, with real `blocks` / `blockedBy` edges between items |
 | `~/.claude/jobs/`, `~/.claude/daemon/` | sessions running headless under the background daemon, which never write a registry file |
@@ -224,6 +241,7 @@ read straight off disk and do not need the hooks. What does need them:
 - telling a subagent's tool call apart from its parent session's
 - joining a plan document to the session that wrote it
 - which files a session wrote, and therefore every edge between two sessions
+- messages between sessions
 
 You can change your mind later. `cxhook install` and `cxhook uninstall` are on
 PATH once the product is installed, and `cxhook status` says what is currently
@@ -260,6 +278,9 @@ cmake --build --preset vs
 
 Qt 6.5 or newer, MSVC, x64. There is no third-party dependency to fetch and no
 network step in the build.
+
+`ctest --test-dir build/vs -C Debug` runs the viewer's tests, on made-up
+sessions and without opening a window.
 
 `scripts/test-hooks.ps1` exercises install, repair, the receiver and uninstall
 against a scratch settings file. It runs under `CX_HOOK_ROOT`, which moves both

@@ -82,6 +82,9 @@ jobs:
             if ($v -notlike "$cmake*") { throw "$exe reports $v, expected $cmake" }
           }
 
+      - name: Run the viewer tests
+        run: ctest --test-dir build/ci -C RelWithDebInfo --output-on-failure --no-tests=error
+
       - name: Run the hook tests
         shell: pwsh
         run: ./scripts/test-hooks.ps1 -Exe build/ci/bin/RelWithDebInfo/cxhook.exe

@@ -1,9 +1,13 @@
 #include "replay_timeline.h"
 
 #include "claude_files.h"
+#include "message_finder.h"
 
 #include <algorithm>
 #include <limits>
+#include <map>
+#include <set>
+#include <utility>
 
 namespace cx::gui {
 namespace {
@@ -19,6 +23,14 @@ constexpr std::int64_t kIdlePresenceMs = 30 * 60 * 1000;
 // takes, rather than for ever or not at all.
 constexpr std::int64_t kShellFallbackMs = 2 * 60 * 1000;
 
+// How much of a sender's transcript is searched for the results of its sends.
+// The first is for the sends of the whole hour when replay begins, the second for
+// one that is new since. After that only what was added is read, and a little
+// more, because a line may have been half written before.
+constexpr std::int64_t kSenderBytes  = 32 * 1024 * 1024;
+constexpr std::int64_t kNewSendBytes = 8 * 1024 * 1024;
+constexpr std::int64_t kOverlapBytes = 256 * 1024;
+
 bool turnStart(const AgentEvent& ev)
 {
     // A subagent's call is not its parent's turn, but a parent with a subagent
@@ -28,21 +40,39 @@ bool turnStart(const AgentEvent& ev)
 
 } // namespace
 
+ReplayTimeline::ReplayTimeline() : ReplayTimeline(cf::claudeHome()) {}
+
+ReplayTimeline::ReplayTimeline(fs::path claudeHome)
+    : home_(std::move(claudeHome)), reader_(home_ / "projects")
+{
+}
+
 void ReplayTimeline::load(std::int64_t nowMs)
+{
+    load(readRegistry(sessionRegistryDir()), readEvents(eventLogPath()), nowMs);
+}
+
+void ReplayTimeline::load(std::vector<RegistryEntry> registry, std::vector<AgentEvent> events,
+                          std::int64_t nowMs)
 {
     events_.clear();
     liveNow_.clear();
     identity_.clear();
     learned_.clear();
     shellEnd_.clear();
+    unconfirmed_.clear();
+    delivered_.clear();
+    monitorExit_.clear();
+    names_ = registry;
 
-    for (RegistryEntry& e : readRegistry(sessionRegistryDir())) {
+    for (RegistryEntry& e : registry) {
         if (!e.sessionId.empty())
             liveNow_.emplace(e.sessionId, std::move(e));
     }
 
-    absorb(readEvents(eventLogPath()));
+    absorb(std::move(events));
     endMs_ = nowMs;
+    confirmSends();
 }
 
 void ReplayTimeline::refresh(std::int64_t nowMs)
@@ -63,6 +93,11 @@ void ReplayTimeline::refresh(std::int64_t nowMs)
 
     absorb(std::move(fresh));
     endMs_ = std::max(endMs_, nowMs);
+    if (!unconfirmed_.empty()) {
+        // A name can have changed hands since replay began.
+        names_ = readRegistry(sessionRegistryDir());
+        confirmSends();
+    }
 }
 
 void ReplayTimeline::absorb(std::vector<AgentEvent> fresh)
@@ -78,6 +113,8 @@ void ReplayTimeline::absorb(std::vector<AgentEvent> fresh)
             learnSession(ev.sessionId, ev.cwd);
         if (ev.event == "PostToolUse" && !ev.task.empty())
             learnTask(ev);
+        if (ev.event == "PreToolUse" && ev.tool == "SendMessage" && !ev.toolUseId.empty())
+            unconfirmed_.push_back({ev.toolUseId, ev.sessionId, ev.agentId, ev.cwd, ev.tsMs});
     }
 
     const bool ordered = events_.empty() || fresh.empty() || fresh.front().tsMs >= events_.back().tsMs;
@@ -126,8 +163,93 @@ void ReplayTimeline::learnTask(const AgentEvent& ev)
             end = std::numeric_limits<std::int64_t>::max();
         else if (const std::int64_t written = cf::fileWriteTimeMs(file); written > 0)
             end = std::max(written, ev.tsMs);
+
+        if (ev.tool == "Monitor") {
+            std::string text = cf::readShared(file, 4096);
+            text.erase(text.find_last_not_of("\r\n") + 1);
+            if (std::string last = text.substr(text.rfind('\n') + 1); last.starts_with("[exited with code "))
+                monitorExit_.emplace(key, std::move(last));
+        }
     }
     shellEnd_.emplace(key, end);
+}
+
+void ReplayTimeline::confirmSends()
+{
+    std::erase_if(unconfirmed_, [this](const Send& s) { return s.calledMs < startMs_; });
+    if (unconfirmed_.empty())
+        return;
+
+    // One read for each transcript, whatever the number of calls in it.
+    struct Asked {
+        std::set<std::string> ids;
+        std::int64_t          size = 0, bytes = 0;
+    };
+    std::map<fs::path, Asked> asked;
+    const bool first = std::all_of(unconfirmed_.begin(), unconfirmed_.end(),
+                                   [](const Send& s) { return s.readTo == 0; }) && delivered_.empty();
+    const auto fileOf = [this](const Send& s) {
+        const auto     live = liveNow_.find(s.from);
+        const fs::path cwd  = live != liveNow_.end() && !live->second.cwd.empty() ? live->second.cwd : s.cwd;
+        return senderTranscript(home_, cwd, s.from, s.agentId);
+    };
+    for (Send& s : unconfirmed_) {
+        const fs::path     file = fileOf(s);
+        std::error_code    ec;
+        const auto [at, fresh] = asked.try_emplace(file);
+        Asked& a               = at->second;
+        if (fresh) {
+            const std::uintmax_t size = fs::file_size(file, ec);
+            a.size                    = ec ? 0 : static_cast<std::int64_t>(size);
+        }
+        if (a.size == s.readTo)
+            continue;
+        a.ids.insert(s.id);
+        const std::int64_t most = first ? kSenderBytes : kNewSendBytes;
+        a.bytes  = std::max(a.bytes, s.readTo == 0 || s.readTo > a.size
+                                         ? most
+                                         : std::min(a.size - s.readTo + kOverlapBytes, most));
+        s.readTo = a.size;
+    }
+
+    std::map<std::string, Delivery> known;
+    for (const auto& [file, a] : asked) {
+        if (!a.ids.empty())
+            known.merge(deliveriesIn(cf::readShared(file, a.bytes), a.ids));
+    }
+
+    std::erase_if(unconfirmed_, [&](Send& s) {
+        const auto at = known.find(s.id);
+        if (at != known.end() && !at->second.to.empty())
+            s.wanted = at->second.to;
+        if (at == known.end() || at->second.state == Delivery::State::Unknown)
+            return endMs_ - s.calledMs > MessageFinder::kCallMs;
+        if (at->second.state == Delivery::State::Delivered) {
+            s.to   = recipientOf(s.wanted, s.calledMs, names_, true);
+            s.atMs = at->second.atMs > 0 ? at->second.atMs : s.calledMs;
+            if (!s.to.empty() && s.to != s.from)
+                delivered_.push_back(s);
+        }
+        return true;
+    });
+    std::stable_sort(delivered_.begin(), delivered_.end(),
+                     [](const Send& a, const Send& b) { return a.atMs < b.atMs; });
+}
+
+std::vector<AgentMessage> ReplayTimeline::messagesBetween(std::int64_t from, std::int64_t to) const
+{
+    std::vector<AgentMessage> out;
+    for (const Send& s : delivered_) {
+        if (s.atMs > from && s.atMs <= to)
+            out.push_back({s.id, s.from, s.to, s.atMs});
+    }
+    if (out.empty())
+        return out;
+    const AgentList board = boardAt(to);
+    std::erase_if(out, [&](const AgentMessage& m) {
+        return !onBoard(board, m.from) || !onBoard(board, m.to);
+    });
+    return out;
 }
 
 AgentList ReplayTimeline::boardAt(std::int64_t t) const
@@ -172,6 +294,19 @@ AgentList ReplayTimeline::boardAt(std::int64_t t) const
             s.tasks.push_back(&ev);
     }
 
+    // A subagent that says something later was running all the while, however
+    // quiet. Live, the registry says so.
+    std::unordered_map<std::string, std::unordered_set<std::string>> goingOn;
+    std::unordered_set<std::string>                                  restarted;
+    for (auto it = cut; it != events_.end(); ++it) {
+        if (!it->agentId.empty()) {
+            if (!restarted.contains(it->sessionId))
+                goingOn[it->sessionId].insert(it->agentId);
+        } else if (it->event == "SessionEnd" || (it->event == "SessionStart" && it->detail != "compact")) {
+            restarted.insert(it->sessionId);
+        }
+    }
+
     std::vector<RegistryEntry> registry;
     std::vector<SessionFiles>  files;
 
@@ -206,18 +341,35 @@ AgentList ReplayTimeline::boardAt(std::int64_t t) const
                     f.agents.push_back(a);
             }
         }
+        for (const std::string& agent : goingOn[id]) {
+            if (!s.agents.contains(agent))
+                continue;
+            auto at = std::find_if(f.agents.begin(), f.agents.end(),
+                                   [&](const SubAgent& a) { return a.id == agent; });
+            if (at == f.agents.end()) {
+                at        = f.agents.emplace(f.agents.end());
+                at->id    = agent;
+                at->state = AgentState::Spawned;
+            }
+            at->lastActivityMs = t;
+        }
         for (const AgentEvent* ev : s.tasks) {
             BackgroundTask task;
             task.id           = ev->task;
             task.lastOutputMs = ev->tsMs;
             const auto end    = shellEnd_.find(id + "/" + ev->task);
             task.writing      = end != shellEnd_.end() && t < end->second;
+            if (const auto exit = monitorExit_.find(id + "/" + ev->task);
+                exit != monitorExit_.end() && end != shellEnd_.end() && t >= end->second) {
+                task.tail         = exit->second;
+                task.lastOutputMs = end->second;
+            }
             f.tasks.push_back(std::move(task));
         }
         files.push_back(std::move(f));
     }
 
-    return buildBoard(registry, upto, files, {}, {});
+    return buildBoard(registry, upto, files, {}, {}, t);
 }
 
 std::vector<LoggedCall> ReplayTimeline::callsBetween(std::int64_t from, std::int64_t to) const

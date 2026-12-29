@@ -42,6 +42,7 @@ public:
 signals:
     void boardReady(const cx::gui::AgentList& board);
     void toolCallsLogged(const std::vector<cx::gui::LoggedCall>& calls);
+    void messagesSent(const std::vector<cx::gui::AgentMessage>& messages);
     void returnedLive();
 
 private:

@@ -20,7 +20,10 @@
     {
       "name": "vs",
       "inherits": "msvc",
-      "displayName": "Visual Studio, local development"
+      "displayName": "Visual Studio, local development",
+      "cacheVariables": {
+        "CX_BUILD_TESTS": "ON"
+      }
     },
     {
       "name": "ci",
@@ -28,6 +31,7 @@
       "displayName": "CI",
       "cacheVariables": {
         "CX_WERROR": "ON",
+        "CX_BUILD_TESTS": "ON",
         "CX_HARDENING": "ON"
       }
     },
