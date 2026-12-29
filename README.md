@@ -360,9 +360,10 @@ and without opening a window. For the build without Qt it is
 `ctest --test-dir build/wetware -C Release -R wetware`.
 
 `scripts/test-hooks.ps1` exercises install, repair, the receiver and uninstall
-against a scratch settings file, for Wetware's receiver with `-Product Wetware`. It runs under `CX_HOOK_ROOT`, which moves both
-the settings path and the event log into a temporary directory, so it cannot
-reach the real `~/.claude/settings.json`.
+against a scratch settings file, for Wetware's receiver with `-Product Wetware`.
+It runs under `CX_HOOK_ROOT`, which moves both the settings path and the event
+log into a temporary directory, so it cannot reach the real
+`~/.claude/settings.json`.
 
 ## License
 
