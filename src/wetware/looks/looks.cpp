@@ -4,7 +4,33 @@ namespace cx::wet {
 
 std::span<const Look* const> looks()
 {
-    static const Look* const all[] = {&kCortex};
+    // The order of the menu.
+    static const Look* const all[] = {
+#ifdef WET_LOOK_cortex
+        &kCortex,
+#endif
+#ifdef WET_LOOK_substrate
+        &kSubstrate,
+#endif
+#ifdef WET_LOOK_orrery
+        &kOrrery,
+#endif
+#ifdef WET_LOOK_cerebrum
+        &kCerebrum,
+#endif
+#ifdef WET_LOOK_arcology
+        &kArcology,
+#endif
+#ifdef WET_LOOK_slipstream
+        &kSlipstream,
+#endif
+#ifdef WET_LOOK_ridgeline
+        &kRidgeline,
+#endif
+#ifdef WET_LOOK_abyss
+        &kAbyss,
+#endif
+    };
     return all;
 }
 

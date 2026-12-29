@@ -26,10 +26,12 @@ struct Room {
     float margin = 24;   // to the edge of the picture
 };
 
-// How far the camera and the panels of a look turn, in radians, at most.
+// How far the camera and the panels of a look move at most, turns in radians and
+// the rest in look units.
 struct Sway {
-    float yaw = 0, pitch = 0;   // the camera, to either side
-    float tilt = 0;             // a panel around its upright axis
+    float yaw = 0, pitch = 0;     // the camera, to either side
+    float tilt = 0;               // a panel around its upright axis
+    float x = 0, y = 0, z = 0;    // the camera, to either side of where it rests
 };
 // Sets the size of the box of a panel of w x h at depth z so that it stays inside
 // however the camera drifts. `dist` is that of the camera and `halfPicture` half

@@ -6,5 +6,12 @@
 namespace cx::wet {
 
 extern const Look kCortex;
+extern const Look kSubstrate;
+extern const Look kOrrery;
+extern const Look kCerebrum;
+extern const Look kArcology;
+extern const Look kSlipstream;
+extern const Look kRidgeline;
+extern const Look kAbyss;
 
 } // namespace cx::wet

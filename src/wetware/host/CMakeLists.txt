@@ -1,0 +1,13 @@
+wet_library(wet_host
+    SOURCES
+        desktop.cpp
+        display_reader.cpp
+        monitors.cpp
+        surface.cpp
+    LINK
+        d3d11
+        dcomp
+        dxgi
+        shcore
+        user32
+)

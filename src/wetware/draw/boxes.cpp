@@ -43,9 +43,13 @@ void reach(Box& b, float w, float h, float z, float dist, float halfPicture, con
 
     // Turning the camera shifts what is not in the picture plane, and brings one
     // side of the picture closer.
-    const float closer = 1 + (s.yaw + s.pitch) * halfPicture / dist * .5f;
-    b.hw = w / 2 * near * closer + s.yaw * std::fabs(z) * near;
-    b.hh = h / 2 * near * closer * (1 + turned) + s.pitch * std::fabs(z) * near;
+    const float closer = (1 + (s.yaw + s.pitch) * halfPicture / dist * .5f) * (1 + s.z / dist);
+
+    // When the camera shifts, all that lies in the picture plane shifts alike, and
+    // only the difference to that brings two panels together.
+    const float apart = std::fabs(near - 1);
+    b.hw = w / 2 * near * closer + s.yaw * std::fabs(z) * near + s.x * apart;
+    b.hh = h / 2 * near * closer * (1 + turned) + s.pitch * std::fabs(z) * near + s.y * apart;
 
     // Seen from the middle, a panel at the side that faces it is wider than it
     // would be in the middle, and its near edge lands further out in both ways.
@@ -55,7 +59,8 @@ void reach(Box& b, float w, float h, float z, float dist, float halfPicture, con
 
 float edgeSway(const Room& r, float dist, const Sway& s)
 {
-    return std::max(r.W * r.W * s.yaw, r.H * r.W * s.pitch) / 4 / dist;
+    return std::max(r.W * r.W * s.yaw, r.H * r.W * s.pitch) / 4 / dist + std::max(s.x, s.y) +
+           r.W / 2 * s.z / dist;
 }
 
 void relax(std::vector<Box>& b, int rounds, const Room& r)
