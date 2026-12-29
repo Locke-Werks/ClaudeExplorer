@@ -4,6 +4,8 @@
 //
 // user[0].x  how empty the place is, 1 without any session
 // user[0].y  where the water begins, in heights of the picture from its middle
+// user[1-4]  sheet lightning behind the clouds: x, y in heights of the picture from its
+//            middle, light, seed
 #include "common.hlsli"
 
 float3 skyAt(float2 q)
@@ -17,15 +19,34 @@ float3 skyAt(float2 q)
     float2 dusk = (q - float2(-0.45, -0.08)) * float2(0.8, 3.2);
     c += float3(0.045, 0.012, 0.052) * exp(-dot(dusk, dusk) * 5.0);
 
-    // Folded curtains, brighter at their lower hem.
-    float fold    = fbm(float3(q.x * 1.5, 0.3, time * 0.022));
-    float hem     = -0.24 - 0.17 * fold + 0.05 * sin(q.x * 3.1 + time * 0.03);
+    // Rays of the dawn turn slowly, 3.5 degrees in a second.
+    float2 from = q - float2(0.62, 0.02);
+    float  far  = length(from), rs, rc;
+    sincos(time * 0.061, rs, rc);
+    float2 aim  = float2(from.x * rc - from.y * rs, from.x * rs + from.y * rc) / max(far, 0.01);
+    float  beam = smoothstep(0.45, 0.85, n3(float3(aim * 4.5, 0.5)));
+    c += float3(0.050, 0.019, 0.026) * beam * exp(-far * 2.6) * smoothstep(0.05, 0.25, far);
+
+    // Folded curtains, brighter at their lower hem. Light falls down in them.
+    float fold    = fbm(float3(q.x * 1.5 + time * 0.012, 0.3, time * 0.045));
+    float hem     = -0.24 - 0.17 * fold + 0.05 * sin(q.x * 3.1 + time * 0.16);
     float above   = hem - q.y;
-    float ray     = 0.45 + 0.75 * n3(float3(q.x * 15 + fold * 6, q.y * 0.7, time * 0.05));
+    float ray     = 0.45 + 0.75 * n3(float3(q.x * 15 + fold * 6 + time * 0.35, q.y * 3.0 - time * 0.40, time * 0.16));
     float curtain = smoothstep(0.0, 0.03, above) * exp(-max(above, 0) * 9.0) * ray *
-                    smoothstep(0.25, 0.75, fold) * smoothstep(0.50, 0.05, q.x);
+                    smoothstep(0.25, 0.75, fold) * lerp(0.22, 1, smoothstep(0.60, 0.05, q.x));
     c += lerp(float3(0.012, 0.046, 0.050), float3(0.042, 0.012, 0.062), saturate(above * 6)) *
          curtain;
+
+    // Thin clouds go with the wind, 60 pixels in a second of a picture 1848 high.
+    float cloud = fbm2(float3(q.x * 1.7 + time * 0.055, q.y * 6.5, time * 0.03));
+    c *= 0.72 + 0.56 * smoothstep(0.30, 0.68, cloud);
+    for (int k = 1; k <= 4; k++) {
+        [branch] if (user[k].z > 0.002) {
+            float2 d = (q - user[k].xy) * float2(1.5, 2.6);
+            c += float3(0.30, 0.13, 0.17) * user[k].z * exp(-dot(d, d) * 3.2) *
+                 smoothstep(0.28, 0.72, cloud);
+        }
+    }
 
     float dust = fbm(float3(q * 3.2 + 4, 2.0));
     float way  = (q.y + 0.36 - q.x * 0.10) * 5.0;

@@ -1,4 +1,5 @@
 #include "draw/core.h"
+#include "draw/motion.h"
 #include "looks/looks.h"
 
 #include <algorithm>
@@ -10,8 +11,16 @@
 
 #include "kBg_ridgeline.h"
 
+// Two old macros of windows.h.
+#undef near
+#undef far
+
 // Ridgeline: every session is a mountain range that is one hour wide. Now is at the
 // right, an hour ago at the left, and its height is how dense its calls were.
+//
+// What happens to a session happens to its ground: it is thrust up, breaks, sinks and
+// shakes, and light runs along its crest and down its slopes. The wind blows from now
+// into the past.
 //
 // The land is measured in units of a picture 2940 wide ("land units"), so that it is
 // the same on every monitor, and only panels and names follow the scale of the
@@ -39,9 +48,10 @@ constexpr float kNowX  = kRight - 122;   // far enough in to stay in the picture
 constexpr float kFar  = 600;    // depth of the range on the skyline
 constexpr float kNear = -250;   // and of the one in front
 
-// The room that is left for a moving camera, and what it does today.
-constexpr Sway  kSway{.032f, .014f, .13f, 70, 16, 26};
-constexpr float kYawNow = .012f, kPitchNow = .005f;
+// The camera goes round a circle at even speed, and the layout leaves it the room.
+constexpr float  kCircle = 48;
+constexpr double kOnce   = 25;   // seconds
+constexpr Sway   kSway{0, 0, .13f, kCircle, kCircle, 0};
 
 // ------------------------------------------------------------------ terrain
 
@@ -130,11 +140,31 @@ Profile densityOf(const Session& s, std::int64_t now, F grown, std::vector<float
 }
 
 // From density to height, 0 to 1. Steep piles are compressed, by the same curve for
-// every range, so that heights can be compared.
+// every range, so that heights can be compared. With many hundred calls that alone
+// would leave a flat table, so the denser it gets the more of the differences between
+// neighbors is given back.
 constexpr float kLeastTop = 6;
-float rise(float density, float top)
+void shape(Profile& p, float top)
 {
-    return std::log1p(density * .7f) / std::log1p(top * .7f);
+    const float whole = std::log1p(top * .7f), each = 1 / whole;
+    for (float& v : p)
+        v = v > 0 ? std::log1p(v * .7f) * each : 0;
+    const float dense = std::clamp(whole - 3, 0.f, 1.6f);
+    if (dense <= 0)
+        return;
+
+    constexpr int                    kAround = 14;   // samples
+    std::array<float, kSamples + 1> sum{};
+    for (std::size_t j = 0; j < kSamples; ++j)
+        sum[j + 1] = sum[j] + p[j];
+    for (int j = 0; j < kSamples; ++j) {
+        const int   a = std::max(0, j - kAround), b = std::min(kSamples, j + kAround + 1);
+        const float wide = (sum[static_cast<std::size_t>(b)] - sum[static_cast<std::size_t>(a)]) /
+                           static_cast<float>(b - a);
+        float&      v    = p[static_cast<std::size_t>(j)];
+        if (v > 0)
+            v = std::clamp(std::pow(v, 1 + .45f * dense) + 1.1f * dense * (v - wide), 0.f, 1.08f);
+    }
 }
 float topOf(const std::vector<Profile>& all)
 {
@@ -568,8 +598,7 @@ bool layout(LayoutTask& task, Layout& out)
                                       [](std::int64_t) { return 1.f; }));
     const float most = topOf(s.heights);
     for (Profile& p : s.heights)
-        for (float& v : p)
-            v = rise(v, most);
+        shape(p, most);
 
     s.names.resize(n);
     s.nameW.resize(n);
@@ -655,32 +684,104 @@ bool layout(LayoutTask& task, Layout& out)
 
 // ------------------------------------------------------------ state and color
 
-// How a state looks, as numbers that can be mixed while it changes.
+// How a state looks, as numbers that can be mixed while it changes, and where the
+// session stands in its own story. Ages in seconds, below 0 for what has not happened.
 struct Mood {
     float light = 1;   // of everything that glows
     float hue   = 1;   // 1 the color of the range, 0 ash
-    float need  = 0;   // 1 red, with a fire
     float dash  = 0;   // 1 a broken crest
+
+    float need  = 0;   // 1 red
+    float needs = -1, wake = -1;
+    float beat  = 0;   // of the signal fire
+    float born = -1, gone = -1, compact = -1, rest = -1;
+    float bornRoom = 1, goneRoom = 1, needsRoom = 1, wakeRoom = 1, compactRoom = 1, restRoom = 1;
+    float there = 1;   // how solid its ground is
+    float card  = 1;   // its name and panels
 };
+
+constexpr float kRedAt   = .30f;   // seconds of standstill before the red spreads
+constexpr float kFireAt  = .90f;   // when the signal fire strikes up
+constexpr float kBeat    = .62f;   // from its first beat to the second
+constexpr float kFireRun = .55f;   // the crest of a new range catches fire, from 1.15 s on
+constexpr float kLongAgo = 1e6f;
 
 Mood moodFor(State s)
 {
-    switch (s) {
-    case State::Working: return {1, 1, 0, 0};
-    case State::NeedsYou: return {.85f, 1, 1, 0};
-    case State::Awaiting: return {.55f, 1, 0, 1};
-    case State::Idle: break;
-    }
-    return {.50f, .12f, 0, 0};
+    Mood m;
+    m.light = s == State::Working ? 1.f : s == State::NeedsYou ? .85f : s == State::Awaiting ? .55f : .50f;
+    m.hue   = s == State::Idle ? .12f : 1.f;
+    m.dash  = s == State::Awaiting ? 1.f : 0.f;
+    return m;
 }
 
-Mood moodOf(const Frame& f, const Session& s)
+float secondsSince(const Scene& s, std::int64_t at, std::int64_t now)
 {
-    const float u = ease(static_cast<float>(std::min<std::int64_t>(
-                             sinceSeen(f.scene, s.stateMs, f.now), 900)) / 900.f);
-    const Mood  a = moodFor(s.before), b = moodFor(s.state);
-    const auto  m = [u](float x, float y) { return x + (y - x) * u; };
-    return {m(a.light, b.light), m(a.hue, b.hue), m(a.need, b.need), m(a.dash, b.dash)};
+    return static_cast<float>(std::min<std::int64_t>(sinceSeen(s, at, now), 1'000'000'000)) / 1000;
+}
+
+Mood moodOf(const Frame& f, int i, const std::vector<Beat>& all)
+{
+    const Session& s     = f.scene.sessions[static_cast<std::size_t>(i)];
+    const float    since = secondsSince(f.scene, s.stateMs, f.now);
+    const float    u     = ease(since / .9f);
+    const Mood     a = moodFor(s.before), b = moodFor(s.state);
+    const auto     mixed = [u](float x, float y) { return x + (y - x) * u; };
+    Mood           m;
+    m.light = mixed(a.light, b.light);
+    m.hue   = mixed(a.hue, b.hue);
+    m.dash  = mixed(a.dash, b.dash);
+
+    // Waiting for the user, and the way out of it. A turn that has to wait for another
+    // big moment of the session has not begun yet.
+    if (s.state == State::NeedsYou) {
+        const Beat* w = newest(all, EventKind::SessionWaits, i);
+        m.needs       = w ? w->age : since < 2 ? -1 : since;
+        m.needsRoom   = w ? w->room : 1;
+    } else if (s.before == State::NeedsYou && since < 4) {
+        const Beat* w = newest(all, EventKind::SessionWakes, i);
+        m.needs       = kLongAgo;
+        m.wake        = w ? w->age : s.state == State::Working && since < 1 ? 0 : since;
+        m.wakeRoom    = w ? w->room : 1;
+    }
+    if (m.needs >= 0) {
+        m.need = sat((m.needs - kRedAt) / .6f) * (m.wake < 0 ? 1 : 1 - sat(m.wake / .7f));
+        if (m.needs < .5f)
+            m.light *= .45f + .55f * sat((m.needs - kRedAt) / .2f);   // it stops short
+        if (const float x = m.needs - kFireAt; x >= 0 && m.wake < 0) {
+            m.beat = (hit(x, .04f, 3.2f) + .8f * hit(x - kBeat, .04f, 3.2f)) * m.needsRoom;
+            // Then slowly, on and on.
+            if (x > 2) {
+                const double from = m.needs >= kLongAgo ? f.t : static_cast<double>(x) - 2;
+                m.beat += .30f * hit(static_cast<float>(std::fmod(from, 2.6)), .25f, 1.7f);
+            }
+        }
+    }
+
+    if (const Beat* w = newest(all, EventKind::SessionAppears, i); w && w->age < 5) {
+        m.born     = w->age;
+        m.bornRoom = w->room;
+        m.there    = ease(w->age / .3f);
+        m.card     = sat((w->age - 1.95f) / .5f);
+    } else if (s.life.bornMs > f.now || (!w && secondsSince(f.scene, s.life.bornMs, f.now) < 1.1f)) {
+        m.there = m.card = 0;
+    }
+    if (s.life.goneMs && s.life.goneMs <= f.now) {
+        const Beat* w = newest(all, EventKind::SessionEnds, i);
+        m.gone        = static_cast<float>(f.now - s.life.goneMs) / 1000;
+        m.goneRoom    = w ? w->room : 1;
+        m.there       = 1 - ease((m.gone - 1.5f) / 1.6f);
+        m.card        = 1 - sat(m.gone / .38f);
+    }
+    if (const Beat* w = newest(all, EventKind::SessionCompacts, i); w && w->age < 5) {
+        m.compact     = w->age;
+        m.compactRoom = w->room;
+    }
+    if (const Beat* w = newest(all, EventKind::SessionRests, i); w && w->age < 5) {
+        m.rest     = w->age;
+        m.restRoom = w->room;
+    }
+    return m;
 }
 
 Col tintOf(float t)
@@ -701,6 +802,22 @@ Col rockOf(float depth)
 
 // ------------------------------------------------------------------ the land
 
+// Light that runs along a crest to both sides of where something struck, and down the
+// slopes below it. The ground lifts under it.
+struct Run {
+    float x = 0, age = 0;
+    float speed = 1500;    // land units per second
+    float tail  = 4;       // how fast it dies behind the front, per second
+    float power = 1;
+    float reach = 600;     // how far it gets
+    float lift  = 0;       // land units
+};
+
+// A message on its way lights the land it passes.
+struct Lamp {
+    float x = 0, y = 0, power = 0;
+};
+
 struct Range {
     const Session* s     = nullptr;
     const Place*   place = nullptr;
@@ -710,11 +827,58 @@ struct Range {
     float          there = 0;
     Mood           mood;
     float          light = 0;   // of the mood and its presence
-    float          hot   = 0;   // just called
     Col            tint, crest, rock;
     Profile        density{}, h{};
     std::vector<float> callX;   // of each of its calls
     Profile        roof{};   // what lies below this y is behind nearer ranges
+    Profile        sheen{};  // the light of the sky that wanders over it, around 1
+    std::vector<Run>  runs;
+    std::vector<Lamp> lamps;
+
+    // How much of its crest burns at x: a new one catches fire from left to right, and
+    // one that ends goes out the same way.
+    float lit(float x) const
+    {
+        constexpr float kAll = kWide + 2 * kOver;
+        float           v    = 1;
+        if (mood.born >= 0 && mood.born < 2)
+            v = sat((kFirstX + kAll * (mood.born - 1.15f) / kFireRun - x) / 60);
+        if (mood.gone >= 0)
+            v *= 1 - sat((kFirstX + kAll * (mood.gone - .15f) / .7f - x) / 200);
+        return v;
+    }
+    // How red it is at x. The red comes out of the present and leaves the same way.
+    float red(float x) const
+    {
+        if (mood.needs < 0)
+            return 0;
+        const float way = std::max(0.f, kNowX - x);
+        return sat((mood.needs - kRedAt - way / 4600) / .12f) *
+               (mood.wake < 0 ? 1 : 1 - sat((mood.wake - way / 2800) / .10f));
+    }
+    // The light of what just happened at (x, y), `row` shoulders below the crest.
+    float flare(float x, float y, float row) const
+    {
+        float v = 0;
+        for (const Run& r : runs) {
+            const float d = std::fabs(x - r.x);
+            if (const float a = r.age - d / r.speed - row * .05f; a > 0)
+                v += r.power * hit(a, .03f, r.tail) * std::exp(-d / r.reach);
+        }
+        for (const Lamp& l : lamps) {
+            const float dx = (x - l.x) / 260, dy = (y - l.y) / 230, q = dx * dx + dy * dy;
+            if (q < 9)
+                v += l.power * std::exp(-q);
+        }
+        if (mood.compact >= 0 && mood.compact < 2.6f) {
+            // All of it is in one line while the peaks are gone.
+            const float across = (x - kLeft) / kWide;
+            v += 1.0f * mood.compactRoom * (1 - .8f * sat(row)) * in3((mood.compact - .35f * across) / .4f) *
+                 (1 - sat((mood.compact - 1.55f - .45f * across) / .4f));
+        }
+        return v;
+    }
+    bool quiet() const { return runs.empty() && lamps.empty() && (mood.compact < 0 || mood.compact >= 2.6f); }
 };
 
 // The parts of a frame, for a function each.
@@ -724,6 +888,19 @@ struct Picture {
     float              H    = 0;   // of the picture in land units
     std::vector<Range> ranges;     // far to near
     std::vector<int>   of;         // from an index into Scene::sessions, -1 for none
+    std::vector<Beat>  beats;
+
+    // sin of something that turns `perSecond`, exact after days as well.
+    float wave(double perSecond, double phase = 0) const
+    {
+        return static_cast<float>(std::sin(std::fmod(f.t * perSecond, 2 * 3.14159265358979) + phase));
+    }
+    // How far something at `speed` has come on its way round a loop of `length`.
+    float round(double speed, float length, float from) const
+    {
+        const double at = std::fmod(f.t * speed + from * length, length);
+        return static_cast<float>(at < 0 ? at + length : at);
+    }
 
     const Range* range(int session) const
     {
@@ -759,8 +936,15 @@ V3    bodyPoint(const Picture& p, const Range& r) { return crestPoint(r, bodyX(p
 float riverY(const Picture& p, const Range& r, float x)
 {
     const float below = std::max(26.f, (kNameGap + kNameH + 9) / p.u);
-    return r.at.base + below + bow(x) +
-           2.5f * std::sin(x * .011f + r.at.depth * 9 + static_cast<float>(std::fmod(p.f.t * .21, kTau)));
+    float       y     = r.at.base + below + bow(x) +
+              3.5f * std::sin(x * .011f + r.at.depth * 9 + static_cast<float>(std::fmod(p.f.t * .9, kTau)));
+    // It rises in waves where the ground was struck.
+    for (const Run& q : r.runs) {
+        const float d = (std::fabs(x - q.x) - 620 * q.age) / 130;
+        if (q.lift > 0 && d * d < 9)
+            y -= 1.3f * q.lift * std::exp(-d * d - 1.3f * q.age) * std::cos(d * 4);
+    }
+    return y;
 }
 // The mouth of the river, where the context is used up to.
 float riverEnd(const Session& s) { return kLeft + kWide * std::clamp(s.context, 0.f, 1.f); }
@@ -811,59 +995,215 @@ Curve messagePath(const Picture& p, const Flight& m)
 
 // ---- making the ranges
 
-std::int64_t sinceLastCall(const Frame& f, const Session& s)
+// Smooth heights from 0 to 1, always the same for the same key.
+float rough(Key key, float x)
 {
-    return sinceSeen(f.scene, s.lastCallMs, f.now);
+    const float i = std::floor(x), u = ease(x - i);
+    const auto  k = static_cast<std::uint64_t>(static_cast<std::int64_t>(i) + 4096) * 7919;
+    return h01(key + k) * (1 - u) + h01(key + k + 7919) * u;
+}
+
+// The three thrusts that push a new range out of the ground.
+constexpr std::array<float, 3> kThrusts{.40f, .75f, 1.10f};
+
+// What a big moment does to the shape of a range, for as long as it lasts.
+void deform(Range& r)
+{
+    const Mood& m = r.mood;
+    if (m.born >= 0 && m.born < 4) {
+        float up = 0, shake = 0;
+        for (const float at : kThrusts) {
+            up += out3((m.born - at) / .13f) / kThrusts.size();
+            shake += .10f * ringing(m.born - at - .05f, 6, 6);
+        }
+        // A new session has no calls yet. The ground still heaves, and settles.
+        const float heave = (up + shake) * .42f * (1 - ease((m.born - 1.8f) / 1.7f));
+        for (int j = 0; j < kSamples; ++j) {
+            const float x = sampleX(j), side = x / (kRight + kOver);
+            const float n = .25f + .55f * rough(r.s->key, x / 190) + .35f * rough(r.s->key + 5, x / 47);
+            float&      v = r.h[static_cast<std::size_t>(j)];
+            v = v * std::max(0.f, up + shake) + std::max(0.f, heave) * n * (1 - .7f * side * side);
+        }
+    }
+    if (m.gone >= 0) {
+        // It breaks in blocks, the highest first.
+        const float top = std::max(.05f, *std::max_element(r.h.begin(), r.h.end()));
+        for (int j = 0; j < kSamples; ++j) {
+            const float x     = sampleX(j);
+            const auto  block = static_cast<Key>(std::floor((x + 4000) / 58));
+            float&      v     = r.h[static_cast<std::size_t>(j)];
+            const float at    = .50f + .40f * (1 - v / top) + .22f * h01(r.s->key + block);
+            v *= 1 - in3((m.gone - at) / .50f);
+        }
+    }
+    if (m.compact >= 0 && m.compact < 3) {
+        for (int j = 0; j < kSamples; ++j) {
+            const float across = (sampleX(j) - kLeft) / kWide;
+            const float in     = in3((m.compact - .35f * across) / .40f);
+            const float out    = m.compact < 1.5f ? 0 : over((m.compact - 1.55f - .45f * across) / .55f, 1.6f);
+            r.h[static_cast<std::size_t>(j)] *= 1 - .94f * in * (1 - out);
+        }
+    }
+}
+
+// The rock below a new call is thrust up in 80 ms and swings before it settles.
+void thrust(Range& r, float x0, float age, float power)
+{
+    const float up = power * hit(age, .08f, 3.4f) * (1 + .5f * ringing(age - .08f, 4, 3));
+    const auto  at = static_cast<int>((x0 - kFirstX) / kStep);
+    for (int j = std::max(0, at - 14); j < std::min(kSamples, at + 15); ++j) {
+        const float d = (sampleX(j) - x0) / 38;
+        r.h[static_cast<std::size_t>(j)] += up * std::exp(-std::fabs(d) * 1.3f - .2f * d * d);
+    }
 }
 
 Picture survey(Frame& f)
 {
-    Picture p{f, f.W / kWide, f.H * kWide / f.W, {}, {}};
+    Picture p{f, f.W / kWide, f.H * kWide / f.W, {}, {}, beats(f.scene, f.now)};
     p.of.assign(f.scene.sessions.size(), -1);
+    p.ranges.reserve(f.scene.sessions.size());
     for (std::size_t i = 0; i < f.scene.sessions.size(); ++i) {
         const Session& s = f.scene.sessions[i];
         const Place*   q = f.layout.session(s.key);
         if (!q)
             continue;
-        Range r;
+        Range& r = p.ranges.emplace_back();
         r.s     = &s;
         r.place = q;
         r.index = static_cast<int>(i);
         r.at    = {q->v[0], q->v[1], q->v[2], q->v[3], q->v[4]};
         r.z     = zOf(r.at.depth);
         r.k     = growth(r.z);
-        r.there = presence(s.life, f.now);
-        r.mood  = moodOf(f, s);
+        r.mood  = moodOf(f, static_cast<int>(i), p.beats);
+        r.there = r.mood.there;
         r.light = r.mood.light * r.there;
         r.tint  = tintOf(r.at.tint);
         r.crest = mix(mix(kAsh, r.tint, r.mood.hue), kEmber, r.mood.need);
         r.rock  = rockOf(r.at.depth);
-        if (const std::int64_t age = sinceLastCall(f, s); age < 1600) {
-            const auto a = static_cast<float>(age);
-            r.hot        = ease(a / 90) * (1 - ease(a / 1600)) * r.there;
-        }
-        // It rises out of the ground when it comes and sinks back when it goes.
         r.density = densityOf(s, f.now, [&](std::int64_t at) {
             const std::int64_t age = sinceSeen(f.scene, at, f.now);
-            return age < 1100 ? ease(static_cast<float>(age) / 1100.f) : 1.f;
+            return age < 1100 ? out3(static_cast<float>(age) / 1100.f) : 1.f;
         }, &r.callX);
-        for (float& v : r.density)
-            v *= r.there;
-        p.ranges.push_back(std::move(r));
     }
     std::stable_sort(p.ranges.begin(), p.ranges.end(),
                      [](const Range& a, const Range& b) { return a.at.base < b.at.base; });
 
+    // One that comes or goes changes the measure of all slowly.
     float top = kLeastTop;
     for (const Range& r : p.ranges)
-        top = std::max(top, *std::max_element(r.density.begin(), r.density.end()));
+        top = std::max(top, r.there * *std::max_element(r.density.begin(), r.density.end()));
     for (std::size_t i = 0; i < p.ranges.size(); ++i) {
         Range& r = p.ranges[i];
-        for (std::size_t j = 0; j < r.h.size(); ++j)
-            r.h[j] = rise(r.density[j], top);
+        r.h      = r.density;
+        shape(r.h, top);
+        deform(r);
         p.of[static_cast<std::size_t>(r.index)] = static_cast<int>(i);
+
+        // Curtains of light from the sky wander over the slopes, against the wind, and
+        // a working range smolders unevenly from the present into the past. An idle one
+        // breathes.
+        const float  busy  = sat((r.mood.light - .55f) / .45f) * (1 - r.mood.need);
+        const double phase = h01(r.s->key) * kTau;
+        const float  still = (1 - busy) * (1 - r.mood.need) * .16f * (breathe(f.t, 7, static_cast<float>(phase)) - .5f);
+        const float  sky = p.wave(.30, 0), sky2 = p.wave(.30, kPi / 2);
+        const float  a = p.wave(1.7, phase), a2 = p.wave(1.7, phase + kPi / 2);
+        const float  b = p.wave(2.9, phase * 3), b2 = p.wave(2.9, phase * 3 + kPi / 2);
+        // The sums of angles are taken apart, so that the waves cost no sine each.
+        static const auto turns = [] {
+            std::array<std::array<float, 6>, kSamples> t{};
+            for (int j = 0; j < kSamples; ++j) {
+                const float x = sampleX(j);
+                t[static_cast<std::size_t>(j)] = {std::sin(x * .0031f), std::cos(x * .0031f), std::sin(x * .0085f),
+                                                  std::cos(x * .0085f), std::sin(x * .0141f), std::cos(x * .0141f)};
+            }
+            return t;
+        }();
+        for (std::size_t j = 0; j < kSamples; ++j) {
+            const auto& t = turns[j];
+            const float curtain = t[0] * sky2 - t[1] * sky;
+            const float ember   = (t[2] * a2 + t[3] * a) * (.6f + .4f * (t[4] * b2 + t[5] * b));
+            r.sheen[j] = 1 + .22f * curtain + .26f * busy * ember + still;
+        }
     }
     return p;
+}
+
+// Finds what strikes whom, before anything is drawn.
+void gather(Picture& p)
+{
+    const auto run = [](Range& r, Run q) {
+        if (q.age >= 0 && q.age < 4)
+            r.runs.push_back(q);
+    };
+    for (Range& r : p.ranges) {
+        const Mood& m = r.mood;
+        if (m.needs >= kFireAt && m.wake < 0 && m.needs < 6)
+            for (const float at : {kFireAt, kFireAt + kBeat})
+                run(r, {kNowX, m.needs - at, 3400, 3, 1.1f * m.needsRoom, 1500, 13 * m.needsRoom});
+        if (m.wake >= 0)
+            run(r, {kNowX, m.wake, 2800, 1.9f, 1.5f * m.wakeRoom, 1e5f, 12 * m.wakeRoom});
+        if (m.born >= 0) {
+            for (const float at : kThrusts)
+                run(r, {bodyX(p, r), m.born - at, 1700, 5, .7f * m.bornRoom, 900, 15 * m.bornRoom});
+            run(r, {kRight, m.born - 1.62f, 3200, 2.2f, 1.2f * m.bornRoom, 1e5f, 16 * m.bornRoom});
+        }
+        if (m.gone >= 0)
+            run(r, {bodyX(p, r), m.gone - 1.4f, 1500, 3, .8f * m.goneRoom, 900, 26 * m.goneRoom});
+    }
+    for (const Beat& b : p.beats) {
+        const int at = b.session < 0 ? -1 : p.of[static_cast<std::size_t>(b.session)];
+        if (at < 0)
+            continue;
+        Range&      r = p.ranges[static_cast<std::size_t>(at)];
+        const Mood& m = r.mood;
+        if (b.kind == EventKind::CallStarts && b.age < 1.8f && m.card >= 1) {
+            const float loud = b.room * (b.agent < 0 ? 1.f : .7f), x = xOfAge(p.f.now - b.atMs);
+            thrust(r, x, b.age, (b.front ? .17f : .08f) * loud);
+            run(r, {x, b.age, 1500, 5, 1.1f * loud * b.flash, 300, 0});
+        } else if (b.kind == EventKind::AgentBorn || b.kind == EventKind::AgentFinishes) {
+            const float strike = b.kind == EventKind::AgentBorn ? .9f : 1.f;
+            if (const Place* q = p.f.layout.panel(b.subject))
+                run(r, {q->x / p.u, b.age - strike, 1100, 3, .9f * b.room, 380, 13 * b.room});
+        }
+    }
+    for (const Flight& q : flightsOf(p.f)) {
+        if (!q.flies || !p.range(q.from) || !p.range(q.to))
+            continue;
+        const float      room = roomOf(p.beats, p.f.scene.messages[static_cast<std::size_t>(q.index)].key);
+        const FlightTime t    = flightTime(q.age);
+        const Curve      c    = messagePath(p, q);
+        Range &from = p.ranges[static_cast<std::size_t>(p.of[static_cast<std::size_t>(q.from)])],
+              &to   = p.ranges[static_cast<std::size_t>(p.of[static_cast<std::size_t>(q.to)])];
+        const auto seen = [&](V3 v) {
+            const V3 l = v * (1 / p.u);
+            return V3{l.x / growth(l.z), l.y / growth(l.z), l.z};
+        };
+        const V3 start = seen(c.a), end = seen(c.d);
+        if (t.launch < .25f)
+            from.lamps.push_back({start.x, start.y, .9f * room * t.charge * t.charge * (1 - sat(t.launch / .25f))});
+        run(from, {start.x, t.launch, 1300, 5, .7f * room, 420, 10 * room});
+        if (t.launch >= 0 && t.landed < .3f) {
+            const V3    head  = seen(c.at(t.head));
+            const float light = .8f * room * sat(t.launch * 5) * (1 - sat(t.landed / .3f));
+            for (Range& r : p.ranges)
+                r.lamps.push_back({head.x, head.y, light});
+            p.f.g.lights.push_back({c.at(t.head) * p.f.layout.scale, 330 * p.f.layout.W / kWide,
+                                    Col{1, .55f, .34f} * (.030f * light)});
+        }
+        run(to, {end.x, t.landed, 1900, 2.3f, 1.7f * room, 1700, 30 * room});
+    }
+    // The ground lifts as a wave that runs with the light.
+    for (Range& r : p.ranges)
+        for (const Run& q : r.runs) {
+            const float up = q.lift * std::exp(-1.8f * q.age) / std::max(r.at.amp, 60.f);
+            if (up < .002f)
+                continue;
+            for (int j = 0; j < kSamples; ++j) {
+                const float d = (std::fabs(sampleX(j) - q.x) - .55f * q.speed * q.age) / 75;
+                if (d * d < 9)
+                    r.h[static_cast<std::size_t>(j)] += up * std::exp(-d * d);
+            }
+        }
 }
 
 // What nearer ranges hide needs no shapes. The roof leaves room for the camera, which
@@ -901,8 +1241,8 @@ bool hidden(const Range& r, float x, float y)
 // plains take a few pieces and summits take many.
 std::vector<int> cornersOf(const Range& r)
 {
-    constexpr int    kLongest = 12;
-    constexpr float  kError   = .4f;
+    constexpr int    kLongest = 16;
+    constexpr float  kError   = .8f;
     const auto       y        = [&](int j) { return r.at.amp * r.h[static_cast<std::size_t>(j)]; };
     std::vector<int> out{0};
     int              from = 0;
@@ -934,13 +1274,19 @@ void mist(Picture& p, const Range& r, const Range& behind)
     const float y0 = r.at.base - std::min(r.at.gap * .95f, 260.f), y1 = r.at.base + 8;
     g.quad(pointOn(r, kFirstX, y0, -40), V3{(kWide + 2 * kOver) * r.k, 0, 0},
            V3{0, (y1 - y0) * r.k, 0}, c * (.014f * (1 - .75f * d)), 0, 0, 1, 1, 0);
-    constexpr int kPuffs = 14;
+    // Banks of it flow through the valley, no two alike, the near ones faster.
+    constexpr int   kPuffs = 15;
+    constexpr float kLoop  = kWide + 900;
+    const float     wind   = 58 + 26 * d;
     for (int i = 0; i < kPuffs; ++i) {
-        const float x = kLeft + (static_cast<float>(i) + .5f) * kWide / kPuffs;
-        const float h = heightAt(behind.h, x);
-        if (h > .01f)
-            g.glow(pointOn(r, x, r.at.base - 10, -40), 330 * r.k, c * (.065f * (1 - .5f * d) * h),
-                   1.8f, .34f);
+        const auto  key  = static_cast<Key>(i) * 31 + r.s->key;
+        const float x    = kRight + 450 - p.round(wind, kLoop, (static_cast<float>(i) + .7f * h01(key)) / kPuffs);
+        const float h    = heightAt(behind.h, x) + .10f;
+        const float size = 210 + 260 * h01(key + 1);
+        const float y    = r.at.base - 6 - 34 * h01(key + 2) - 7 * p.wave(.35, h01(key + 3) * kTau);
+        const float glow = 1 + .8f * std::min(1.5f, r.quiet() ? 0.f : r.flare(x, r.at.base, 3));
+        g.glow(pointOn(r, x, y, -40), size * r.k,
+               c * ((.035f + .085f * h01(key + 4)) * (1 - .5f * d) * h * glow), 1.7f, .24f + .12f * h01(key + 5));
     }
 }
 
@@ -948,23 +1294,29 @@ void mist(Picture& p, const Range& r, const Range& behind)
 void slopes(Picture& p, const Range& r, const std::vector<int>& corners, float bottom)
 {
     const float down = std::max(bottom - r.at.base, 240.f) + r.at.amp;
-    for (std::size_t i = 0; i + 1 < corners.size(); ++i) {
-        const float x0 = sampleX(corners[i]), x1 = sampleX(corners[i + 1]);
-        const V3    a = crestPoint(r, x0), b = crestPoint(r, x1);
-        p.f.g.quad(a, b - a, V3{0, down * r.k, 0}, r.rock * r.there, .42f, .42f, .05f, .05f, r.there);
+    V3          a    = crestPoint(r, sampleX(corners[0]));
+    for (std::size_t i = 1; i < corners.size(); ++i) {
+        const float x0 = sampleX(corners[i - 1]), x1 = sampleX(corners[i]);
+        const V3    b = crestPoint(r, x1);
+        if (!hidden(r, x0, crestY(r, x0)) || !hidden(r, x1, crestY(r, x1)))
+            p.f.g.quad(a, b - a, V3{0, down * r.k, 0}, r.rock * r.there, .42f, .42f, .05f, .05f, r.there);
+        a = b;
     }
 }
 
 // Shoulders: the same profile lower and smoother row by row, each lit by how steep it
 // is.
-void shoulders(Picture& p, const Range& r)
+void shoulders(Picture& p, const Range& r, const std::vector<int>& corners)
 {
     Canvas&           g     = p.f.g;
     const std::size_t n     = p.ranges.size();
-    const int         rows  = n > 9 ? 4 : 6;
+    const bool        quiet = r.quiet() && r.mood.gone < 0 && r.mood.born < 0;
+    const int         rows  = n > 11 ? 3 : n > 9 ? 4 : 6;
     const float       drop  = .93f / static_cast<float>(rows);
     const Col         face  = mix(r.rock, r.tint, .10f) * (r.there * (.45f + .55f * r.mood.light));
-    const Col         edge  = mix(r.crest, r.tint, .35f * r.mood.need) * (.34f * r.light);
+    // In a full picture the lines step back, or panels drown in them.
+    const Col         edge  = mix(r.crest, r.tint, .35f * r.mood.need) * ((n > 9 ? .20f : .34f) * r.light);
+    const float       beat  = 1 + .45f * r.mood.beat;
 
     const auto y = [&](const Profile& h, int j, int row) {
         return r.at.base + bow(sampleX(j)) -
@@ -976,8 +1328,20 @@ void shoulders(Picture& p, const Range& r)
         const int   a = std::max(0, j - 1), b = std::min(kSamples - 1, j + 1);
         const float slope = (h[static_cast<std::size_t>(a)] - h[static_cast<std::size_t>(b)]) *
                             r.at.amp / (static_cast<float>(b - a) * kStep);
-        return h[static_cast<std::size_t>(j)] * (.42f + 1.25f / (1 + std::exp((slope - .10f) * 5.5f)));
+        // Close to 1 / (1 + exp(steep)), without its cost.
+        const float steep = (slope - .10f) * 2.4f;
+        return h[static_cast<std::size_t>(j)] * r.sheen[static_cast<std::size_t>(j)] *
+               (.42f + .625f * (1 - steep / std::sqrt(1 + steep * steep)));
     };
+    const auto struck = [&](int j, float y0, int row) {
+        const float x = sampleX(j);
+        return quiet ? beat
+                     : (.25f + .75f * r.lit(x)) * (beat + 1.15f * std::min(r.flare(x, y0, static_cast<float>(row)), 1.6f));
+    };
+
+    // The first row follows the corners of the crest. The lower ones are smoother and
+    // need fewer.
+    static constexpr std::array<int, 6> kSkip{0, 5, 6, 8, 10, 12}, kSkipFew{0, 1, 2, 2, 3, 3};
 
     Profile upper = r.h, lower = r.h, work{};
     for (int row = 0; row < rows; ++row) {
@@ -987,19 +1351,19 @@ void shoulders(Picture& p, const Range& r)
                 lower[j] = (work[j - 1] + work[j] * 2 + work[j + 1]) * .25f;
         }
         const float fade = (1 - static_cast<float>(row) * .11f) * (n < 4 ? .62f : 1.f);
-        // The lower rows are smooth and need fewer corners.
-        const int skip = n < 4 ? 1 : std::min(2 + row, n > 9 && row > 1 ? 6 : 4);
-        float     right = lit(upper, 0) * fade;
-        for (int j = 0; j + 1 < kSamples; j += skip) {
-            const int   next = std::min(j + skip, kSamples - 1);
-            const float left = right;
-            right            = lit(upper, next) * fade;
+        const int   skip = (n < 4 ? kSkipFew : kSkip)[static_cast<std::size_t>(row)];
+        float       y1 = y(upper, 0, row), right = lit(upper, 0) * fade * struck(0, y1, row);
+        std::size_t corner = 0;
+        for (int j = 0, next = 0; j + 1 < kSamples; j = next) {
+            next = row ? std::min(j + skip, kSamples - 1) : corners[++corner];
+            const float left = right, y0 = y1;
+            y1               = y(upper, next, row);
             const float h0 = upper[static_cast<std::size_t>(j)];
             const float h1 = upper[static_cast<std::size_t>(next)];
+            right          = h1 > .001f ? lit(upper, next) * fade * struck(next, y1, row) : 0;
             if (h0 + h1 < .02f)
                 continue;
             const float x0 = sampleX(j), x1 = sampleX(next);
-            const float y0 = y(upper, j, row), y1 = y(upper, next, row);
             if (hidden(r, x0, y0) && hidden(r, x1, y1))
                 continue;
             const float down = std::max({8.f, y(lower, j, row + 1) - y0, y(lower, next, row + 1) - y1});
@@ -1017,9 +1381,10 @@ void shoulders(Picture& p, const Range& r)
 
 void contours(Picture& p, const Range& r)
 {
-    constexpr int kPieces = 14;
+    constexpr int kPieces = 9;
     const float   wide    = (kWide + 2 * kOver) / kPieces;
-    for (int row = 1; row <= 4; ++row) {
+    const int     rows    = p.ranges.size() > 9 ? 2 : 4;
+    for (int row = 1; row <= rows; ++row) {
         const Col c = r.crest * (.13f * r.light * (1 - static_cast<float>(row) * .17f));
         for (int i = 0; i < kPieces; ++i) {
             const float x = kFirstX + static_cast<float>(i) * wide, e = x + wide;
@@ -1035,37 +1400,71 @@ void contours(Picture& p, const Range& r)
 // Broken into dashes while the session waits for its own background work.
 void crest(Picture& p, const Range& r, const std::vector<int>& corners)
 {
-    Canvas&    g     = p.f.g;
-    const float need = r.mood.need;
-    const auto light = [&](float x) {
+    // A place on the crest with all that is needed to draw it.
+    struct Spot {
+        V3    p;
+        float h = 0, light = 0, flare = 0, red = 0;
+    };
+    Canvas&     g     = p.f.g;
+    const bool  quiet = r.quiet();
+    const float beat  = .35f * r.mood.beat;
+    const auto  spot  = [&](float x) {
         const float age = std::clamp((kNowX - x) / (kNowX - kLeft), 0.f, 1.f);
-        return .7f + .6f * std::exp(-age * 7) + 1.6f * r.hot * std::exp(-age * 30);
+        const float h = heightAt(r.h, x), y = r.at.base + bow(x) - r.at.amp * h;
+        const auto  j = static_cast<std::size_t>(std::clamp((x - kFirstX) / kStep, 0.f, kSamples - 1.f));
+        Spot        s;
+        s.p     = pointOn(r, x, y);
+        s.h     = h;
+        s.flare = quiet ? 0 : std::min(r.flare(x, y, 0), 2.f);
+        s.red   = r.red(x);
+        s.light = (.7f + .6f * std::exp(-age * 7)) * (.4f + .6f * r.sheen[j]) * r.lit(x) * (1 + s.flare + beat * s.red);
+        return s;
     };
-    const auto piece = [&](float x0, float x1, float w0, float w1, float bright, bool halo) {
-        const float h0 = heightAt(r.h, x0), h1 = heightAt(r.h, x1);
-        const Col   c  = mix(mix(r.crest, kPeach, .55f * (h0 + h1) / 2 * r.mood.hue), kEmber * 1.5f, need) *
-                      (bright * r.light);
+    const auto piece = [&](const Spot& a, const Spot& b, float bright, bool halo) {
+        if (a.light + b.light < .004f)
+            return;
+        const float need = (a.red + b.red) / 2, white = std::min(.7f, .3f * (a.flare + b.flare)) * (1 - need);
+        // The mood itself is ash or the color of the range, the red comes over it.
+        const Col   own = mix(mix(kAsh, r.tint, r.mood.hue), kPeach, .55f * (a.h + b.h) / 2 * r.mood.hue);
+        const Col   c   = mix(mix(own, kCream, white), kEmber * 1.5f, need) * (bright * r.light);
         const float flat = halo ? .3f : .42f + .33f * need, high = halo ? 1.f : 1.1f;
-        g.line(crestPoint(r, x0), crestPoint(r, x1), w0 * r.k, w1 * r.k, c,
-               (flat + high * h0) * light(x0), (flat + high * h1) * light(x1));
+        const float w    = (halo ? 15 : 2.7f + .9f * need) * r.k;
+        // What was struck glows wider.
+        const float wa = w * (1 + (halo ? 1.2f : .5f) * a.flare), wb = w * (1 + (halo ? 1.2f : .5f) * b.flare);
+        g.line(a.p, b.p, wa, wb, c, (flat + high * a.h) * a.light, (flat + high * b.h) * b.light);
     };
 
-    for (std::size_t i = 0; i + 1 < corners.size(); ++i)
-        piece(sampleX(corners[i]), sampleX(corners[i + 1]), 15, 15, .075f, true);
+    std::vector<Spot> spots;
+    spots.reserve(corners.size());
+    for (const int j : corners)
+        spots.push_back(spot(sampleX(j)));
+    // What lies behind a nearer range costs as much as what is seen. The halo is wide
+    // and soft and needs every third corner only.
+    const auto covered = [&](std::size_t i) {
+        const float x = sampleX(corners[i]);
+        return hidden(r, x, crestY(r, x));
+    };
+    const std::size_t last = spots.size() - 1;
+    for (std::size_t i = 0; i < last; i += 3)
+        if (const std::size_t to = std::min(i + 3, last); !covered(i) || !covered(to))
+            piece(spots[i], spots[to], .075f, true);
 
-    const float w = 2.7f + .9f * need;
     if (r.mood.dash <= .001f) {
-        for (std::size_t i = 0; i + 1 < corners.size(); ++i)
-            piece(sampleX(corners[i]), sampleX(corners[i + 1]), w, w, 1.25f, false);
+        for (std::size_t i = 0; i < last; ++i)
+            if (!covered(i) || !covered(i + 1))
+                piece(spots[i], spots[i + 1], 1.25f, false);
         return;
     }
     constexpr float kPeriod = 30, kLit = 18;
     const float     gap     = 1 - r.mood.dash;
+    Spot            a       = spot(kFirstX);
     for (float x = kFirstX; x < kRight + kOver; x += kPeriod) {
         // Half brightness is for the mood, the dashes themselves have to be seen.
-        piece(x, x + kLit, w, w, 1.25f * (1 + .45f * r.mood.dash), false);
+        const Spot b = spot(x + kLit), c = spot(x + kPeriod);
+        piece(a, b, 1.25f * (1 + .45f * r.mood.dash), false);
         if (gap > .01f)
-            piece(x + kLit, x + kPeriod, w, w, 1.25f * gap, false);
+            piece(b, c, 1.25f * gap, false);
+        a = c;
     }
 }
 
@@ -1092,13 +1491,13 @@ void calls(Picture& p, const Range& r)
         const float x     = r.callX[i];
         const float dense = heightAt(r.density, x) / kBumpArea;
         const float dice  = h01(r.s->key ^ (static_cast<std::uint64_t>(at) * 2654435761u));
-        const float lit   = shown(most, dense, dice);
+        const float lit   = shown(most, dense, dice) * r.lit(x);
         if (lit <= 0 || hidden(r, x, crestY(r, x)))
             continue;
         const std::int64_t seen = sinceSeen(p.f.scene, at, p.f.now);
         const float grown = (seen < 1100 ? ease(static_cast<float>(seen) / 1100.f) : 1.f) * fading(age);
 
-        if (const float cut = shown(most * .35f, dense, dice) * grown; cut > 0) {
+        if (const float cut = shown(most * .35f, dense, dice) * grown * r.lit(x) * (n > 9 ? .6f : 1.f); cut > 0) {
             const float h = heightAt(r.h, x), y = crestY(r, x);
             const float dir  = std::clamp((heightAt(r.h, x + 24) - heightAt(r.h, x - 24)) * -3.2f, -.75f, .75f);
             const float foot = r.at.amp * h * .92f + 14;
@@ -1122,17 +1521,320 @@ void calls(Picture& p, const Range& r)
     }
 }
 
-// The flash of a new call, on the summit that it raises.
-void flash(Picture& p, const Range& r)
+// ---- what flies off the land
+
+// Grains that start all along a stretch of the crest, or of the foot of the range.
+Emitter grains(const Range& r, float x0, float x1, bool foot = false)
 {
-    if (r.hot <= 0)
+    const auto at = [&](float x) { return foot ? pointOn(r, x, r.at.base + bow(x), 4) : crestPoint(r, x, 4); };
+    const V3   a = at(x0), b = at(x1);
+    Emitter    e;
+    e.at      = (a + b) * .5f;
+    e.spreadX = (b - a) * .5f;
+    e.spreadY = kY * (4 * r.k);
+    return e;
+}
+
+// All grains of an emitter start with one velocity and would fly as a flat row. In
+// layers, each faster and with fewer grains than the one below, they make a cloud.
+void toss(Canvas& g, Emitter e)
+{
+    const V3  way   = e.velocity;
+    const int count = e.count;
+    e.spreadY       = e.spreadY + way * .035f;
+    for (const float fast : {.30f, .60f, .95f, 1.40f}) {
+        e.velocity = way * fast;
+        e.count    = static_cast<int>(static_cast<float>(count) * (.42f - .22f * fast));
+        e.seed += 1009;
+        g.emit(e);
+    }
+}
+
+// Dust that is thrown up along the whole foot, thickest around `x`.
+void dust(Picture& p, const Range& r, float x, float age, float power, Key seed)
+{
+    if (age < 0 || age > 2.8f || power < .05f)
         return;
-    const V3    a    = callPoint(r, r.s->lastCallMs, p.f.now);
-    const float wide = 1 - r.hot;
-    Canvas&     g    = p.f.g;
-    g.glow(a, (60 + 120 * wide) * r.k, kPeach * (.9f * r.hot), 3);
-    g.glow(a, 26 * r.k, kCream * (2.4f * r.hot), 2);
-    g.line(a, a + V3{0, -(90 + 160 * wide) * r.k, 0}, 3 * r.k, .5f, kCream * (1.3f * r.hot), 1, 0);
+    // The nearer to the blow, the higher it flies.
+    for (const float half : {170.f, 380.f, 640.f, 960.f, 1400.f}) {
+        const float near = 1 - half / 1700;
+        Emitter     e    = grains(r, std::max(kLeft, x - half), std::min(kRight, x + half), true);
+        e.velocity = V3{-40, -90 - 330 * near, 0} * r.k;
+        e.spreadY  = kY * ((8 + 26 * near) * r.k);
+        e.outward  = 60 * r.k;
+        e.gravity  = kY * ((70 + 150 * near) * r.k);
+        e.drag     = 1.1f;
+        e.wander   = 60 * r.k;
+        e.count    = static_cast<int>(130 * power);
+        e.life     = 2.7f;
+        e.vary     = .6f;
+        e.age      = age;
+        e.stagger  = .10f;
+        e.size     = 3.2f * r.k;
+        e.sizeEnd  = 5.5f * r.k;
+        e.color    = mix(r.tint, kCream, .45f) * .55f;
+        e.colorEnd = r.tint * .10f;
+        e.seed     = seed + static_cast<Key>(half);
+        p.f.g.emit(e);
+    }
+    // What is too fine to be grains: a bank that wells up and thins out.
+    const float up = 1 - std::exp(-age * 2.2f), k = power * hit(age, .12f, 1.5f);
+    for (int i = -4; i <= 4; ++i) {
+        const float at = x + static_cast<float>(i) * (190 + 60 * up);
+        if (at > kFirstX && at < kRight + kOver)
+            p.f.g.glow(pointOn(r, at, r.at.base - 70 * up, 6), (190 + 150 * up) * r.k,
+                       mix(r.tint, kCream, .2f) * (.10f * k / (1 + .12f * static_cast<float>(i * i))), 1.8f, .42f);
+    }
+}
+
+// Stones and sparks from the summit that a new call raises.
+void strikes(Picture& p, const Range& r)
+{
+    Canvas& g = p.f.g;
+    for (const Beat& b : p.beats) {
+        if (b.session != r.index || b.age > 1.5f || r.mood.card < 1)
+            continue;
+        if (b.kind == EventKind::CallStarts) {
+            const float loud = b.room * (b.agent < 0 ? 1.f : .7f);
+            const V3    a    = callPoint(r, b.atMs, p.f.now);
+            if (b.front)
+                g.shock({a, b.age, 7 * loud, 900, 90, 3.6f, true});
+            if (b.age < .09f)
+                g.glow(a, 20 * r.k, kCream * (2.0f * loud * b.flash * hit(b.age, .02f, 26)), 1.8f);
+            Emitter e;
+            e.at       = a;
+            e.ball     = 9 * r.k;
+            e.velocity = V3{-80, -420, 0} * r.k;
+            e.outward  = 130 * r.k;
+            e.gravity  = kY * (720 * r.k);
+            e.drag     = .8f;
+            e.count    = static_cast<int>((b.front ? 70 : 30) * loud);
+            e.life     = 1.1f;
+            e.vary     = .55f;
+            e.age      = b.age;
+            e.size     = 3.0f * r.k;
+            e.sizeEnd  = 1.2f * r.k;
+            e.stretch  = .035f;
+            e.color    = mix(kPeach, kCream, .5f) * 1.5f;
+            e.colorEnd = r.tint * .5f;
+            e.seed     = b.subject + 3;
+            toss(g, e);
+        } else if (b.kind == EventKind::ResultArrives && b.age < 1.2f) {
+            // A glimmer runs down the slope, and the river takes it on.
+            const float x = kNowX - 60 - 160 * h01(b.subject), top = crestY(r, x);
+            const auto  at = [&](float u) {
+                return pointOn(r, x - 46 * std::sin(u * 5) * u, top + (riverY(p, r, x) - top) * u, 3);
+            };
+            const float u = b.age / .42f, loud = .8f * b.room;
+            if (u < 1.25f) {
+                const float head = sat(u);
+                for (int i = 0; i < 5; ++i) {
+                    const float c = head - static_cast<float>(i) * .07f;
+                    if (c > .07f)
+                        g.line(at(c - .07f), at(c), 1.5f * r.k, 3.5f * r.k, kCream * loud, .8f - .16f * static_cast<float>(i + 1),
+                               .8f - .16f * static_cast<float>(i));
+                }
+                g.glow(at(head), 22 * r.k, kPeach * (1.1f * loud * (1 - sat((u - 1) * 4))), 2.4f);
+            } else {
+                const float w = b.age - .52f, run = 260 * w + 30, k = loud * std::exp(-3.5f * w);
+                for (const float s : {-1.f, 1.f})
+                    g.line(pointOn(r, x + s * run * .3f, riverY(p, r, x + s * run * .3f), 2),
+                           pointOn(r, x + s * run, riverY(p, r, x + s * run), 2), 3 * r.k, 2 * r.k, kWater * (1.6f * k), 0, 1);
+            }
+        }
+    }
+}
+
+// Glowing cracks in the ground around x, that grow and close again.
+void cracks(Picture& p, const Range& r, float grown, float light)
+{
+    if (light <= .01f)
+        return;
+    for (std::uint64_t i = 0; i < 9; ++i) {
+        const Key   key = r.s->key + i * 101;
+        const float to  = (h01(key) < .5f ? -1.f : 1.f) * (260 + 620 * h01(key + 1)) * grown;
+        float       x = bodyX(p, r) + (h01(key + 2) - .5f) * 260, y = r.at.base + 2;
+        V3          a = pointOn(r, x, y + bow(x), 3);
+        for (std::uint64_t q = 0; q < 6; ++q) {
+            x += to / 6 * (.5f + h01(key + q * 7 + 3));
+            y += (h01(key + q * 7 + 4) - .30f) * 15;
+            const V3    b = pointOn(r, x, y + bow(x), 3);
+            const float u = static_cast<float>(q) / 6;
+            p.f.g.line(a, b, (5 - 4 * u) * r.k, (4.3f - 4 * u) * r.k, mix(kPeach, kCream, .3f) * light, 1 - u, .83f - u);
+            p.f.g.line(a, b, 26 * r.k, 22 * r.k, r.tint * (.16f * light), 1 - u, .83f - u);
+            a = b;
+        }
+    }
+}
+
+// The big moments of the session itself, each with a shape of its own.
+void moments(Picture& p, const Range& r)
+{
+    Canvas&     g = p.f.g;
+    const Mood& m = r.mood;
+    const Key   key = r.s->key;
+    if (m.born >= 0) {
+        const float a = m.born, x = bodyX(p, r);
+        cracks(p, r, out3(a / .35f), 1.3f * m.bornRoom * hit(a, .15f, .4f) * (1 - sat((a - 1.5f) / .8f)));
+        for (std::size_t i = 0; i < kThrusts.size(); ++i) {
+            const float w = a - kThrusts[i];
+            g.shock({pointOn(r, x, r.at.base), w, 13 * m.bornRoom, 1000, 150, 3.2f});
+            dust(p, r, x, w, (.6f + .2f * static_cast<float>(i)) * m.bornRoom, key + i * 17);
+        }
+        // Fire runs along the crest from left to right and throws sparks off.
+        constexpr int kParts = 8;
+        constexpr float kAll = kWide + 2 * kOver;
+        for (int i = 0; i < kParts; ++i) {
+            const float x0 = kFirstX + kAll * static_cast<float>(i) / kParts, w = a - 1.15f - kFireRun * static_cast<float>(i) / kParts;
+            if (w < 0 || w > 1.9f)
+                continue;
+            Emitter e  = grains(r, x0, x0 + kAll / kParts);
+            e.velocity = V3{120, -190, 0} * r.k;
+            e.outward  = 70 * r.k;
+            e.gravity  = kY * (190 * r.k);
+            e.drag     = 1.2f;
+            e.wander   = 20 * r.k;
+            e.count    = static_cast<int>(80 * m.bornRoom);
+            e.life     = 1.6f;
+            e.vary     = .6f;
+            e.age      = w;
+            e.stagger  = kFireRun / kParts;
+            e.size     = 3.4f * r.k;
+            e.sizeEnd  = 1.2f * r.k;
+            e.stretch  = .03f;
+            e.color    = mix(kPeach, kCream, .5f) * 1.6f;
+            e.colorEnd = r.tint * .5f;
+            e.seed     = key + static_cast<Key>(i) + 40;
+            toss(g, e);
+        }
+        if (const float u = (a - 1.15f) / kFireRun; u > 0 && u < 1) {
+            const float at = kFirstX + kAll * u;
+            g.glow(crestPoint(r, at, 4), 120 * r.k, kPeach * (.8f * m.bornRoom), 2.8f);
+            g.glow(crestPoint(r, at, 4), 20 * r.k, kCream * (1.8f * m.bornRoom), 1.8f);
+        }
+        g.shock({pointOn(r, x, r.at.base), a - 1.62f, 15 * m.bornRoom, 1500, 170, 1.9f});
+    }
+    if (m.gone >= 0 && m.gone < 3.9f) {
+        const float a = m.gone, x = bodyX(p, r);
+        // Blocks break out of the crest and fall, then the ground takes the blow.
+        for (int i = 0; i < 6; ++i) {
+            Emitter e  = grains(r, kLeft + kWide * static_cast<float>(i) / 6, kLeft + kWide * static_cast<float>(i + 1) / 6);
+            e.velocity = V3{-20, -210, 0} * r.k;
+            e.outward  = 46 * r.k;
+            e.wander   = 30 * r.k;
+            e.gravity  = kY * (430 * r.k);
+            e.count    = static_cast<int>(130 * m.goneRoom);
+            e.life     = 1.2f;
+            e.age      = a - .42f;
+            e.stagger  = .55f;
+            e.size     = 5.0f * r.k;
+            e.sizeEnd  = 2.5f * r.k;
+            e.stretch  = .03f;
+            e.color    = mix(r.crest, kCream, .35f) * 1.1f;
+            e.colorEnd = r.tint * .25f;
+            e.seed     = key + static_cast<Key>(i) + 60;
+            if (e.age >= 0)
+                toss(g, e);
+        }
+        const float w = a - 1.4f;
+        g.shock({pointOn(r, x, r.at.base), w, 17 * m.goneRoom, 1100, 190, 1.7f});
+        dust(p, r, x, w, 1.3f * m.goneRoom, key + 71);
+        cracks(p, r, 1, 1.2f * m.goneRoom * hit(w, .04f, 2.2f));
+        // Mist rises where the range stood.
+        if (a > .5f)
+            for (int i = 0; i < 12; ++i) {
+                const float at = kLeft + (static_cast<float>(i) + h01(key + static_cast<Key>(i))) * kWide / 12;
+                const float up = (a - .5f) * (26 + 30 * h01(key + static_cast<Key>(i) + 20));
+                g.glow(pointOn(r, at - 30 * a, r.at.base - up, 8), (230 + 50 * a) * r.k,
+                       mix(r.tint, kAsh, .4f) * (.075f * m.goneRoom * ease((a - .5f) / .9f) * (1 - ease((a - 1.9f) / 1.9f))), 1.7f, .36f);
+            }
+    }
+    if (m.compact >= 0) {
+        const float a = m.compact;
+        g.shock({pointOn(r, kRight, r.at.base), a - .75f, 8 * m.compactRoom, 1300, 130, 2.4f});
+        // New summits break out of the line, from left to right.
+        for (int i = 0; i < 7; ++i) {
+            const float across = static_cast<float>(i) / 7, w = a - 1.62f - .45f * across;
+            if (w < 0)
+                continue;
+            Emitter e  = grains(r, kLeft + kWide * across, kLeft + kWide * (across + 1.f / 7));
+            e.velocity = V3{0, -210, 0} * r.k;
+            e.outward  = 40 * r.k;
+            e.gravity  = kY * (330 * r.k);
+            e.count    = static_cast<int>(45 * m.compactRoom);
+            e.life     = 1.2f;
+            e.vary     = .6f;
+            e.age      = w;
+            e.stagger  = .10f;
+            e.size     = 2.6f * r.k;
+            e.stretch  = .03f;
+            e.color    = mix(r.crest, kCream, .5f) * 1.3f;
+            e.colorEnd = r.tint * .4f;
+            e.seed     = key + static_cast<Key>(i) + 80;
+            toss(g, e);
+        }
+    }
+    if (m.rest >= 0 && m.rest < 4.5f) {
+        // The wind drops: what it carried sinks down onto the slopes, and a last glow
+        // draws back along the crest into the present.
+        for (int i = 0; i < 4; ++i) {
+            Emitter e  = grains(r, kLeft + kWide * static_cast<float>(i) / 4, kLeft + kWide * static_cast<float>(i + 1) / 4);
+            e.at       = e.at + kY * (-46 * r.k);
+            e.spreadY  = kY * (34 * r.k);
+            e.velocity = V3{0, 26, 0} * r.k;
+            e.wander   = 16 * r.k;
+            e.count    = static_cast<int>(90 * m.restRoom);
+            e.life     = 4.2f;
+            e.vary     = .4f;
+            e.age      = m.rest;
+            e.size     = 2.6f * r.k;
+            e.sizeEnd  = 2.0f * r.k;
+            e.color    = mix(r.tint, kCream, .6f) * .9f;
+            e.colorEnd = r.tint * .3f;
+            e.twinkle  = .5f;
+            e.seed     = key + static_cast<Key>(i) + 90;
+            g.emit(e);
+        }
+        if (const float u = m.rest / 1.5f; u < 1) {
+            const float x = kLeft + (kNowX - kLeft) * ease(u);
+            g.glow(crestPoint(r, x, 3), 90 * r.k, mix(r.tint, kPeach, .5f) * (.8f * (1 - u * u) * m.restRoom), 2.6f, .5f);
+        }
+    }
+}
+
+// Snow that the wind takes off the crest of a range while its session works.
+void snow(Picture& p, const Range& r)
+{
+    const float busy = sat((r.mood.light - .55f) / .45f) * (1 - r.mood.need) * r.there * (r.mood.born >= 0 && r.mood.born < 2 ? 0.f : 1.f);
+    if (busy < .05f)
+        return;
+    const bool many  = p.ranges.size() > 9;
+    const int  parts = many ? 2 : 4;
+    for (int i = 0; i < parts; ++i) {
+        const float x0 = kLeft + kWide * static_cast<float>(i) / static_cast<float>(parts), wide = kWide / static_cast<float>(parts);
+        // It runs along the crest with the wind and lifts off on the way.
+        const auto y = [&](float u) { return crestY(r, x0 + wide * (1 - u)); };
+        const float y0 = y(0), y1 = y(1.f / 3), y2 = y(2.f / 3), y3 = y(1);
+        const float ya = (-5 * y0 + 18 * y1 - 9 * y2 + 2 * y3) / 6, yb = (2 * y0 - 9 * y1 + 18 * y2 - 5 * y3) / 6;
+        Emitter     e;
+        e.along    = true;
+        e.curve    = {pointOn(r, x0 + wide, y0, 3), pointOn(r, x0 + wide * 2 / 3, ya, 3), pointOn(r, x0 + wide / 3, yb, 3), pointOn(r, x0, y3, 3)};
+        e.width    = 9 * r.k;
+        e.outward  = 7 * r.k;
+        e.velocity = V3{-22, -17, 0} * r.k;
+        e.wander   = 26 * r.k;
+        e.count    = many ? 110 : 150;
+        e.life     = many ? 9.f : 5.5f;
+        e.vary     = .5f;
+        e.size     = 2.3f * r.k;
+        e.sizeEnd  = 1.6f * r.k;
+        e.stretch  = .018f;
+        e.color    = mix(r.tint, kCream, .6f) * (.85f * busy);
+        e.colorEnd = r.tint * (.5f * busy);
+        e.twinkle  = .5f;
+        e.seed     = r.s->key + static_cast<Key>(i) + 120;
+        p.f.g.emit(e);
+    }
 }
 
 // How much of the context is used, from the left edge. Amber when it runs out.
@@ -1141,20 +1843,57 @@ void river(Picture& p, const Range& r)
     const Session& s = *r.s;
     if (s.context < 0)
         return;
-    constexpr float kPiece = 60;
-    Canvas&         g      = p.f.g;
-    const float     end    = riverEnd(s);
-    const Col       c      = s.context > .8f ? kAmber : kWater;
-    const auto      at     = [&](float x) { return pointOn(r, x, riverY(p, r, x)); };
-    for (float x = kFirstX; x < kRight + kOver; x += kPiece) {
-        g.line(at(x), at(x + kPiece), r.k, r.k, kWater * (.10f * r.there));
-        if (x >= end)
-            continue;
-        const V3 a = at(x), b = at(std::min(x + kPiece, end));
-        g.line(a, b, 2.6f * r.k, 2.6f * r.k, c * (.62f * r.light));
-        g.line(a, b, 16 * r.k, 16 * r.k, c * (.05f * r.light));
+    Canvas&     g      = p.f.g;
+    const bool  waves  = std::any_of(r.runs.begin(), r.runs.end(), [](const Run& q) { return q.lift > 0 && q.age < 2.8f; });
+    const float piece  = waves ? 30.f : 90.f;
+    const float end    = riverEnd(s);
+    const Col   c      = s.context > .8f ? kAmber : kWater;
+    const auto  at     = [&](float x) { return pointOn(r, x, riverY(p, r, x)); };
+    V3          a      = at(kFirstX);
+    for (float x = kFirstX; x < kRight + kOver; x += piece) {
+        const V3 next = at(x + piece);
+        g.line(a, next, r.k, r.k, kWater * (.10f * r.there));
+        if (x < end) {
+            const V3 b = x + piece > end ? at(end) : next;
+            g.line(a, b, 2.6f * r.k, 2.6f * r.k, c * (.62f * r.light));
+            g.line(a, b, 16 * r.k, 16 * r.k, c * (.05f * r.light));
+        }
+        a = next;
     }
-    g.glow(at(end), 20 * r.k, c * (1.1f * r.light), 2.5f);
+    // Glints drift down to its mouth.
+    const float long_ = end - kFirstX;
+    const int   n     = p.ranges.size() > 9 ? 3 : 6;
+    for (int i = 0; i < n && long_ > 60; ++i) {
+        const float u = p.round(95 + 30 * h01(s.key + static_cast<Key>(i)), long_, static_cast<float>(i) / static_cast<float>(n));
+        const float x = kFirstX + u, k = sat(u / 80) * sat((long_ - u) / 60);
+        g.line(at(std::max(kFirstX, x - 70)), at(x), 1.5f * r.k, 4 * r.k, mix(c, kCream, .3f) * (.75f * k * r.light), 0, 1);
+    }
+    g.glow(at(end), 20 * r.k, c * ((1.0f + .15f * p.wave(1.3, h01(s.key) * kTau)) * r.light), 2.5f);
+}
+
+// Still water below the front range gives its crest back, broken by ripples.
+void mirror(Picture& p, const Range& r)
+{
+    // Level strokes that thin out at both ends and come and go, longer towards the eye.
+    constexpr int kStrokes = 60;
+    const float   deepest  = std::max(40.f, p.H / 2 + 30 - r.at.base - 40);
+    for (int i = 0; i < kStrokes; ++i) {
+        const Key   key  = r.s->key + static_cast<Key>(i) * 53;
+        const float down = h01(key), u = (static_cast<float>(i) + h01(key + 1)) / kStrokes;
+        const float x    = kFirstX + (kWide + 2 * kOver) * u + 14 * p.wave(.5, h01(key + 2) * kTau);
+        const float half = (50 + 120 * h01(key + 3)) * (.5f + down);
+        const float k    = sat(.35f + .65f * p.wave(.7 + .9 * h01(key + 4), h01(key + 5) * kTau)) * r.lit(x);
+        const float f    = r.quiet() ? 0 : std::min(1.5f, r.flare(x, r.at.base, 2));
+        // What stands high is mirrored far down.
+        const float seen = sat(1.5f * heightAt(r.h, x) + .25f - .7f * down);
+        const Col   c    = mix(r.crest, kWater, .25f) * (r.light * k * seen * .30f * (1 + f));
+        const V3    m    = pointOn(r, x, riverY(p, r, x) + 14 + (deepest - 14) * down, 2), side = kX * (half * r.k);
+        const float w    = (3 + 4 * down) * r.k;
+        for (const float s : {-1.f, 1.f}) {
+            p.f.g.line(m, m + side * s, w, .6f * r.k, c, 1, 0);
+        }
+        p.f.g.glow(m, half * .8f * r.k, c * .22f, 1.8f, .10f);
+    }
 }
 
 void drawLand(Picture& p)
@@ -1177,12 +1916,176 @@ void drawLand(Picture& p)
         if (i)
             mist(p, r, p.ranges[i - 1]);
         slopes(p, r, corners, bottom);
-        shoulders(p, r);
+        shoulders(p, r, corners);
         contours(p, r);
         crest(p, r, corners);
         calls(p, r);
-        flash(p, r);
+        snow(p, r);
         river(p, r);
+        if (i + 1 == p.ranges.size())
+            mirror(p, r);
+        moments(p, r);
+        strikes(p, r);
+    }
+}
+
+// Lightning that gathers inside the range before a message leaves it.
+void lightning(Picture& p, const Range& r, float x0, float age, float charge, float power)
+{
+    if (power <= .02f)
+        return;
+    const V3 to = crestPoint(r, x0, 4);
+    for (std::uint64_t i = 0; i < 7; ++i) {
+        // A bolt stands for a few frames, then another takes its place.
+        const auto  turn = static_cast<Key>(age / .07f + h01(i) * 3);
+        const Key   key  = r.s->key + i * 977 + turn * 131;
+        const float side = (h01(key) - .5f) * 760 * (.4f + .6f * charge);
+        const float x    = std::clamp(x0 + side, kLeft, kRight), y = crestY(r, x);
+        const float deep = y + (r.at.base - y) * (.25f + .6f * h01(key + 1)) + 6;
+        V3          a    = pointOn(r, x, deep, 4);
+        const V3    from = a;
+        for (std::uint64_t q = 1; q <= 5; ++q) {
+            const float u = static_cast<float>(q) / 5, off = (1 - u) * 34 * r.k;
+            const V3    b = mix(from, to, u) + V3{(h01(key + q * 5) - .5f) * off, (h01(key + q * 5 + 1) - .5f) * off, 0};
+            const float k = power * charge * (.35f + .65f * u);
+            p.f.g.line(a, b, 2.4f * r.k, 2.6f * r.k, mix(kPeach, kCream, .6f) * (1.1f * k));
+            p.f.g.line(a, b, 18 * r.k, 18 * r.k, r.tint * (.18f * k));
+            a = b;
+        }
+    }
+}
+
+// A message comes down on a crest at x0. The rock is torn open from there to both sides,
+// what breaks off flies up and rolls down the slope.
+void strike(Picture& p, const Range& r, float x0, float age, float power, Key seed)
+{
+    Canvas& g = p.f.g;
+    if (age < .10f)
+        g.glow(crestPoint(r, x0, 5), 24 * r.k, kCream * (2.6f * power * hit(age, .02f, 28)), 1.8f);
+    for (int i = -4; i <= 4; ++i) {
+        const auto  far_ = static_cast<float>(std::abs(i));
+        const float x = x0 + static_cast<float>(i) * 130, w = age - far_ * 130 / 1900;
+        if (w < 0 || w > 2 || x < kLeft || x > kRight)
+            continue;
+        const float dir = i < 0 ? -1.f : i > 0 ? 1.f : 0.f, k = power / (1 + .35f * far_);
+        Emitter     e  = grains(r, x - 65, x + 65);
+        e.velocity = V3{230 * dir, -620 / (1 + .3f * far_), 0} * r.k;
+        e.outward  = 120 * r.k;
+        e.gravity  = kY * (640 * r.k);
+        e.drag     = .9f;
+        e.wander   = 20 * r.k;
+        e.count    = static_cast<int>(150 * k);
+        e.life     = 1.7f;
+        e.vary     = .6f;
+        e.age      = w;
+        e.stagger  = .06f;
+        e.size     = 3.4f * r.k;
+        e.sizeEnd  = 1.2f * r.k;
+        e.stretch  = .035f;
+        e.color    = mix(kPeach, kCream, .5f) * 1.6f;
+        e.colorEnd = r.tint * .5f;
+        e.seed     = seed + static_cast<Key>(i + 5);
+        toss(g, e);
+    }
+    // Rubble with light in it goes down the gullies.
+    if (age < 1.6f)
+        for (std::uint64_t i = 0; i < 9; ++i) {
+            const float from = x0 + (h01(seed + i) - .5f) * 620, u = in3(sat(age / (.7f + .7f * h01(seed + i + 20)))) * .8f + .2f * sat(age);
+            const float top = crestY(r, from), foot = r.at.base + bow(from);
+            const auto  at  = [&](float v) { return pointOn(r, from + 18 * std::sin(v * 9 + static_cast<float>(i)), top + (foot - top) * v, 4); };
+            const float k   = power * (1 - sat(age / 1.5f));
+            V3          a   = at(std::max(0.f, u - .35f));
+            for (int q = 1; q <= 4; ++q) {
+                const float s = static_cast<float>(q) / 4;
+                const V3    b = at(std::max(0.f, u - .35f * (1 - s)));
+                g.line(a, b, 2 * r.k, 4.5f * r.k, mix(kPeach, kCream, .4f) * (1.3f * k), s - .25f, s);
+                a = b;
+            }
+        }
+    dust(p, r, x0, age, .8f * power, seed + 30);
+}
+
+void blows(Picture& p)
+{
+    for (const Flight& q : flightsOf(p.f)) {
+        const Range *from = p.range(q.from), *to = p.range(q.to);
+        if (!q.flies || !from || !to)
+            continue;
+        const FlightTime t    = flightTime(q.age);
+        const Key        key  = p.f.scene.messages[static_cast<std::size_t>(q.index)].key;
+        const float      room = roomOf(p.beats, key);
+        const Curve      c    = messagePath(p, q);
+        const auto       xOf  = [&](V3 v) { return v.x / p.u / growth(v.z / p.u); };
+        if (t.launch < .12f)
+            lightning(p, *from, xOf(c.a), static_cast<float>(q.age) / 1000, t.charge,
+                      room * from->there * (1 - sat(t.launch / .12f)));
+        if (t.landed >= 0)
+            strike(p, *to, xOf(c.d), t.landed, room * to->there, key);
+    }
+}
+
+// The meteors themselves, with their words and the trace they leave. The core has the
+// same, but its impact is a ball of sparks in the air, and here the ground is hit.
+void messages(Picture& p)
+{
+    constexpr float kWidth = 3.2f, kWordsGo = .2f;
+    const Col       hot = Col{1.0f, .74f, .52f} * 2.0f, cold = mix(kOrchid, kPeach, .6f);
+    Canvas&         g = p.f.g;
+    for (const Flight& q : flightsOf(p.f)) {
+        const Range *from = p.range(q.from), *to = p.range(q.to);
+        if (!from || !to)
+            continue;
+        const Message&   m     = p.f.scene.messages[static_cast<std::size_t>(q.index)];
+        const Curve      c     = messagePath(p, q);
+        const FlightTime t     = flightTime(q.age);
+        const float      there = std::min(from->mood.card, to->mood.card);
+        const float      reach = q.flies ? t.head : 1;
+        const float      warm  = std::max(0.f, 1 - static_cast<float>(q.age) / static_cast<float>(kWarmMs));
+        const float      hour  = 1 - static_cast<float>(q.age) / static_cast<float>(kLinkMs);
+        if (there <= 0)
+            continue;
+        if (reach > 0)
+            stroke(g, c, 40, kWidth * .5f, kWidth * .5f, cold * (.035f * hour + .44f * warm * warm), there, there, 0, reach);
+        if (!q.flies || t.launch < 0)
+            continue;
+        const float room = there * roomOf(p.beats, m.key);
+        g.shock({c.at(0), t.launch, 9 * room, 1500, 110, 2.4f});
+        if (t.landed < 0) {
+            const Col   k    = hot * room;
+            const float tail = std::max(0.f, t.head - .30f - .10f * t.launch);
+            const V3    head = c.at(t.head);
+            stroke(g, c, 46, .5f, kWidth * 2.6f, k, 0, 1, tail, t.head);
+            stroke(g, c, 30, .5f, kWidth * 11, k * .10f, 0, 1, tail + (t.head - tail) * .4f, t.head);
+            g.glow(head, kWidth * 26, k * .45f, 3.4f);
+            g.glow(head, kWidth * 5, k * 1.8f, 2);
+            Emitter e;
+            e.along    = true;
+            e.curve    = c;
+            e.from     = std::max(0.f, t.head - .5f);
+            e.to       = t.head;
+            e.width    = 7;
+            e.outward  = 34;
+            e.wander   = 16;
+            e.gravity  = kY * 90;
+            e.count    = 420;
+            e.life     = .8f;
+            e.size     = 2.2f;
+            e.sizeEnd  = .6f;
+            e.color    = k * .45f;
+            e.colorEnd = cold * (.35f * room);
+            e.twinkle  = .6f;
+            e.seed     = m.key + 1;
+            g.emit(e);
+        } else {
+            g.shock({c.at(1), t.landed, 18 * room, 1500, 160, 1.5f});
+        }
+        if (t.landed < kWordsGo) {
+            float L = 0;
+            for (int i = 0; i < 24; ++i)
+                L += len(c.at(static_cast<float>(i + 1) / 24) - c.at(static_cast<float>(i) / 24));
+            flightWords(p.f, m, [&](float u) { return c.at(u); }, L, t.head,
+                        hot * (.5f * there * (1 - std::max(0.f, t.landed) / kWordsGo)), 17, 150);
+        }
     }
 }
 
@@ -1192,19 +2095,60 @@ void fires(Picture& p)
 {
     Canvas& g = p.f.g;
     for (const Range& r : p.ranges) {
-        const float on = r.mood.need * r.there;
+        const Mood& m = r.mood;
+        if (m.needs < kFireAt || m.wake > 2)
+            continue;
+        const float up   = m.needs - kFireAt;
+        const float grow = up < .5f ? over(up / .28f, 2.6f) : 1;
+        // A gust tears it off to the left and blows it out.
+        const float torn = m.wake < 0 ? 0 : out3(m.wake / .55f);
+        const float beat = 1 + .45f * m.beat;
+        const float on   = r.there * (1 - torn) * std::min(1.f, grow) * beat;
+        const float size = std::clamp(r.at.gap / 170, .52f, 1.f);
+        const float k    = r.k * size;
+        const V3    foot = pointOn(r, kNowX, crestY(r, kNowX), 4);
+
+        if (m.wake >= 0 || up < 2.6f) {
+            const float age = m.wake >= 0 ? m.wake : up, room = m.wake >= 0 ? m.wakeRoom : m.needsRoom;
+            Emitter     e;
+            e.at       = foot + kY * (-60 * k);
+            e.spreadY  = kY * (60 * k);
+            e.spreadX  = kX * (14 * k);
+            e.velocity = m.wake >= 0 ? V3{-1250, -120, 0} * r.k : V3{-30, -420, 0} * r.k;
+            e.outward  = 80 * r.k;
+            e.gravity  = kY * ((m.wake >= 0 ? 60.f : 230.f) * r.k);
+            e.drag     = 1.5f;
+            e.wander   = 34 * r.k;
+            e.count    = static_cast<int>(320 * room);
+            e.life     = 1.9f;
+            e.vary     = .6f;
+            e.age      = age;
+            e.stagger  = m.wake >= 0 ? .16f : .30f;
+            e.size     = 3.4f * r.k;
+            e.sizeEnd  = 1.3f * r.k;
+            e.stretch  = .05f;
+            e.color    = Col{1, .20f, .10f} * 1.5f;
+            e.colorEnd = m.wake >= 0 ? mix(r.tint, kPeach, .5f) * .6f : kEmber * .7f;
+            e.seed     = r.s->key + (m.wake >= 0 ? 31u : 30u);
+            toss(g, e);
+            if (m.wake >= 0)
+                g.shock({foot, m.wake, 14 * room, 1700, 170, 2});
+            else
+                for (const float at : {0.f, kBeat})
+                    g.shock({foot, up - at, 13 * room, 1300, 150, 2.4f});
+        }
         if (on <= .002f)
             continue;
-        const float  size  = std::clamp(r.at.gap / 170, .52f, 1.f);
-        const float  k     = r.k * size;
         const float  y     = crestY(r, kNowX);
         const double phase = h01(r.s->key) * kTau;
         const auto   wave  = [&](double speed, double at) {
             return static_cast<float>(std::sin(p.f.t * speed + at));
         };
         const float flicker = 1 + .10f * wave(2.1, phase) + .06f * wave(5.3, phase * 2);
-        const V3    at      = pointOn(r, kNowX, y, 4);
-        const auto  above   = [&](float dx, float dy) { return pointOn(r, kNowX + dx, y - dy, 4); };
+        const V3    at      = foot;
+        const auto  above   = [&](float dx, float dy) {
+            return pointOn(r, kNowX + dx - torn * dy * 2.4f, y - dy * (1 - .6f * torn) * grow, 4);
+        };
 
         g.line(at, above(0, 270 * size * size), 11 * k, 1, kEmber * (1.2f * on), 1, 0);
         g.line(at, above(0, 200 * size * size), 44 * k, 8 * k, kEmber * (.20f * on), 1, 0);
@@ -1262,22 +2206,156 @@ std::int64_t lastOf(const Picture& p, const Range& r, const Drawable& d)
     return 0;
 }
 
+// How far a thing with a panel is open. A subagent's opens when its boulder arrives,
+// and is shut before its sparks climb home.
+struct Agency {
+    float born = kLongAgo, gone = -1, room = 1;
+};
+Agency agencyOf(const Picture& p, const Drawable& d)
+{
+    Agency a;
+    if (d.kind != PanelKind::Agent)
+        return a;
+    const Life& life = p.f.scene.agents[static_cast<std::size_t>(d.index)].life;
+    const Beat* came = newest(p.beats, EventKind::AgentBorn, d.session, d.place->key);
+    const Beat* left = newest(p.beats, EventKind::AgentFinishes, d.session, d.place->key);
+    a.born = came ? came->age : life.bornMs > p.f.now ? -1 : secondsSince(p.f.scene, life.bornMs, p.f.now);
+    if (life.goneMs && life.goneMs <= p.f.now)
+        a.gone = static_cast<float>(p.f.now - life.goneMs) / 1000;
+    a.room = left ? left->room : came ? came->room : 1;
+    return a;
+}
+float openness(const Picture& p, const Drawable& d)
+{
+    const Mood& m = p.range(d.session)->mood;
+    if (d.kind == PanelKind::Terminal)
+        return m.born >= 0 ? sat((m.born - 2.2f) / .4f) * m.card : m.card;
+    if (d.kind != PanelKind::Agent)
+        return d.presence * m.card;
+    const Agency a = agencyOf(p, d);
+    return sat((a.born - .90f) / .40f) * (a.gone < 0 ? 1 : 1 - sat(a.gone / .32f)) * m.card;
+}
+
+// A subagent breaks off the crest as a boulder of light, rolls down to where its panel
+// opens, and in the end climbs back up as sparks.
+void boulder(Picture& p, const Range& r, const Drawable& d)
+{
+    const Agency a = agencyOf(p, d);
+    if ((a.born < 0 || a.born > 2.6f) && (a.gone < 0 || a.gone > 2))
+        return;
+    Canvas&     g  = p.f.g;
+    const float x1 = std::clamp(d.place->x / p.u, kLeft, kRight), dir = x1 + 640 < kNowX ? 1.f : -1.f, x0 = x1 + 640 * dir;
+    const V3    box = panelPoint(p, r, *d.place);
+    const float kx = d.place->w / 2 / p.u * r.k, ky = d.place->h / 2 / p.u * r.k;
+    const auto  way = [&](float u) {
+        const float x = x0 + (x1 - x0) * sat(u / .82f), hop = std::fabs(std::sin(u * 11)) * 40 * (1 - u);
+        return mix(crestPoint(r, x, 8) + V3{0, -(14 + hop) * r.k, 0}, box, ease((u - .74f) / .26f));
+    };
+    if (a.gone < 0 && a.born < .92f) {
+        const float u = in3(a.born / .9f) * .45f + .55f * sat(a.born / .9f);
+        const V3    c = way(u);
+        const float size = 17 * r.k * (.5f + .5f * sat(a.born / .1f)), turn = -dir * u * 21;
+        V3          last{};
+        for (int i = 0; i <= 6; ++i) {
+            const float w = turn + static_cast<float>(i % 6) * kTau / 6, s = size * (.8f + .45f * h01(d.place->key + static_cast<Key>(i % 6)));
+            const V3    q = c + V3{std::cos(w), std::sin(w), 0} * s;
+            if (i)
+                g.line(last, q, 3 * r.k, 3 * r.k, kCream * (1.3f * a.room));
+            if (i % 2)
+                g.line(c, q, 1.5f * r.k, 1.5f * r.k, kPeach * (1.2f * a.room));
+            last = q;
+        }
+        g.glow(c, 95 * r.k, kPeach * (.55f * a.room), 2.6f);
+        // Where it broke off the rock glows.
+        g.glow(crestPoint(r, x0, 6), 60 * r.k, kPeach * (1.1f * a.room * hit(a.born, .03f, 4)), 2.3f);
+        Emitter e;
+        e.at       = c;
+        e.ball     = 12 * r.k;
+        e.velocity = V3{dir * 190, -60, 0} * r.k;
+        e.gravity  = kY * (300 * r.k);
+        e.outward  = 60 * r.k;
+        e.count    = static_cast<int>(130 * a.room);
+        e.life     = .5f;
+        e.size     = 2.8f * r.k;
+        e.stretch  = .04f;
+        e.color    = mix(kPeach, kCream, .5f) * 1.2f;
+        e.colorEnd = r.tint * .4f;
+        e.seed     = d.place->key + 1;
+        g.emit(e);
+    } else if (a.gone < 0) {
+        // It bursts along the lower edge of its panel, and the ground gives.
+        const float w = a.born - .9f;
+        g.shock({box, w, 9 * a.room, 1000, 110, 3});
+        for (const float side : {-1.f, 1.f}) {
+            Emitter e;
+            e.at       = box + kY * (side * ky);
+            e.spreadX  = kX * kx;
+            e.velocity = kY * (side * 210 * r.k);
+            e.outward  = 90 * r.k;
+            e.drag     = 2.6f;
+            e.gravity  = kY * (170 * r.k);
+            e.count    = static_cast<int>(100 * a.room);
+            e.life     = 1.2f;
+            e.vary     = .5f;
+            e.age      = w;
+            e.size     = 3 * r.k;
+            e.sizeEnd  = 1.1f * r.k;
+            e.stretch  = .03f;
+            e.color    = mix(kPeach, kCream, .6f) * 1.4f;
+            e.colorEnd = r.tint * .4f;
+            e.seed     = d.place->key + (side > 0 ? 2u : 3u);
+            toss(g, e);
+        }
+    } else {
+        const float w = a.gone - .22f;
+        Emitter     e;
+        e.at       = box;
+        e.spreadX  = kX * kx;
+        e.spreadY  = kY * (.4f * ky);
+        e.outward  = 90 * r.k;
+        e.drag     = 2;
+        e.wander   = 22 * r.k;
+        e.target   = crestPoint(r, x1, 6);
+        e.pull     = 1;
+        e.count    = static_cast<int>(260 * a.room);
+        e.life     = .80f;
+        e.vary     = .12f;
+        e.age      = w;
+        e.size     = 3.2f * r.k;
+        e.sizeEnd  = 2.6f * r.k;
+        e.stretch  = .035f;
+        e.color    = mix(kPeach, kCream, .4f) * .9f;
+        e.colorEnd = kCream * 1.2f;
+        e.seed     = d.place->key + 4;
+        if (w >= 0)
+            g.emit(e);
+        const float home = a.gone - 1.0f;
+        g.shock({e.target, home, 8 * a.room, 1000, 100, 3});
+        if (home >= 0)
+            g.glow(e.target, (40 + 60 * out3(home * 2)) * r.k, kPeach * (1.0f * a.room * hit(home, .03f, 4)), 2.3f, .7f);
+    }
+}
+
 // The two posts a panel stands on, and the pulse of a call that runs up on them.
 void posts(Picture& p, const Range& r, const Drawable& d)
 {
     Canvas&            g   = p.f.g;
-    const Col          c   = inkFor(p, r, d).frame * (inkFor(p, r, d).bright * d.presence);
+    if (d.presence <= .004f)
+        return;
+    const PanelInk     ink = inkFor(p, r, d);
+    const Col          c   = ink.frame * (ink.bright * d.presence);
     const std::int64_t age = sinceSeen(p.f.scene, lastOf(p, r, d), p.f.now);
+    const float        few = p.ranges.size() > 9 ? .55f : 1.f;
     for (const int side : {-1, 1}) {
         const Post post = postOf(p, r, *d.place, side);
         const V3   edge = mix(post.foot, post.edge, d.presence);
         // A long way down is only hinted at, or a full picture would be a forest.
         const float faint = std::min(1.f, 110 / std::max(len(edge - post.foot), 1.f));
-        g.line(post.foot, edge, 1.5f * r.k, 1.5f * r.k, c * .55f, faint, .55f * faint);
-        g.glow(post.foot, 15 * r.k, c * .9f, 2.3f);
-        if (age >= 1500)
+        g.line(post.foot, edge, 1.5f * r.k, 1.5f * r.k, c * (.55f * few), faint, .55f * faint);
+        g.glow(post.foot, 15 * r.k, c * (.9f * few), 2.3f);
+        if (age >= 700)
             continue;
-        const float u    = ease(static_cast<float>(age) / 1500.f);
+        const float u    = out3(static_cast<float>(age) / 700.f);
         const float on   = d.presence * (1 - u * u);
         const V3    head = mix(post.foot, edge, u);
         g.line(mix(post.foot, edge, std::max(0.f, u - .4f)), head, r.k, 5 * r.k, kCream * (1.3f * on), 0, 1);
@@ -1295,24 +2373,28 @@ void nameOf(Picture& p, const Range& r)
     const V3       ux = kX * r.k, uy = kY * r.k;
     const V3       c  = pointOn(r, q.x / p.u, q.y / p.u) * p.u;
     const float    hw = q.w / 2, hh = q.h / 2, most = q.w - 20;
-    const float    need = r.mood.need;
+    const float    need = r.mood.need, card = r.mood.card;
+    if (card <= .004f)
+        return;
 
     if (!s.life.goneMs)
         g.claim(c, ux, uy, hw, hh);
-    g.rect(c, ux, uy, hw, hh, 8, 0, r.rock * r.there, .30f, .94f * r.there);
+    g.rect(c, ux, uy, hw, hh, 8, 0, r.rock * card, .30f, .94f * card);
 
-    const Col awake = mix(kCream, r.crest, .18f) * (.45f + .70f * r.mood.light + r.hot);
-    const Col name  = mix(mix(kAsh * 1.4f, awake, r.mood.hue), kRed * 1.7f, need) * r.there;
-    const Col state = mix(mix(r.crest, kCream, .45f) * .85f, kRed * 1.6f, need) * r.there;
+    const Col awake = mix(kCream, r.crest, .18f) * (.45f + .70f * std::max(.5f, r.mood.light));
+    const Col name  = mix(mix(kAsh * 1.4f, awake, r.mood.hue), kRed * 1.7f, need) * card;
+    const Col state = mix(mix(r.crest, kCream, .45f) * .85f, kRed * 1.6f, need) * card;
     const V3  o     = c + ux * (10 - hw) + uy * (kNameSize - hh);
     const V3  below = o + uy * (kStateSize + 9);
 
-    g.busy = s.state == State::Working && !s.life.goneMs;
+    g.busy  = s.state == State::Working && !s.life.goneMs;
+    g.still = true;
     g.text(Font::Head, kNameSize, o, ux, uy, name, s.name, most);
     const float used = g.text(Font::Mono, kStateSize, below, ux, uy, state, stateLine(s, f.now), most) + 18;
     if (s.state == State::NeedsYou && most - used > 90)
         g.text(Font::Mono, kStateSize, below + ux * used, ux, uy, state * .6f, s.attention, most - used);
-    g.busy = false;
+    g.still = false;
+    g.busy  = false;
 }
 
 void slab(Picture& p, const Range& r, const Drawable& d)
@@ -1340,8 +2422,9 @@ void setStyle(Frame& f)
     Style&      st   = f.style;
     st               = {};
     st.dist          = kDist * land;
-    st.yaw           = kYawNow * static_cast<float>(std::sin(f.t * .05));
-    st.pitch         = kPitchNow * static_cast<float>(std::sin(f.t * .041 + 1));
+    const auto turn  = static_cast<float>(std::fmod(f.t / kOnce, 1.0) * 2 * 3.14159265358979);
+    st.camX          = kCircle * land * std::sin(turn);
+    st.camY          = kCircle * land * std::cos(turn);
     st.fogLen        = 5200 * land;
     st.blur          = 0;
     st.bloom         = .23f;
@@ -1357,11 +2440,67 @@ void air(Picture& p)
         // In front of the present, where the newest calls are.
         const V3  at = pointOn(r, kNowX - 300, r.at.base - r.at.amp * .5f);
         const Col c  = mix(r.crest, r.tint, .7f * r.mood.need);
-        p.f.g.lights.push_back({at * (p.f.layout.W / kWide), 420 * p.f.layout.W / kWide,
-                                c * (.005f * r.light)});
+        const float land = p.f.layout.W / kWide;
+        p.f.g.lights.push_back({at * land, 420 * land, c * (.005f * r.light)});
+        // The signal fire on the clouds.
+        if (r.mood.beat > .01f && r.mood.wake < 0)
+            p.f.g.lights.push_back({pointOn(r, kNowX, r.at.base - 260) * land, 760 * land, kEmber * (.045f * r.mood.beat)});
     }
-    p.f.style.user[0] = 1 - there;
-    p.f.style.user[1] = .10f;
+    float* user = p.f.style.user;
+    user[0]     = 1 - there;
+    user[1]     = .10f;
+
+    // Sheet lightning behind the clouds where something big has struck.
+    std::size_t row   = 1;
+    const auto  sheet = [&](const Range& r, float x, float age, float power) {
+        if (age < 0 || age > 1.6f || row > 4)
+            return;
+        // Twice, like thunder that has not made up its mind, but soft.
+        user[4 * row]     = x / p.H;
+        user[4 * row + 1] = (r.at.base - r.at.amp) / p.H;
+        user[4 * row + 2] = power * (hit(age, .05f, 4) + .35f * hit(age - .30f, .08f, 3));
+        user[4 * row + 3] = h01(r.s->key);
+        ++row;
+    };
+    for (const Range& r : p.ranges) {
+        sheet(r, bodyX(p, r), r.mood.born - 1.62f, .8f * r.mood.bornRoom);
+        sheet(r, bodyX(p, r), r.mood.gone - 1.4f, .7f * r.mood.goneRoom);
+    }
+    for (const Flight& q : flightsOf(p.f))
+        if (q.flies && p.range(q.from) && p.range(q.to)) {
+            const V3 at = messagePath(p, q).d * (1 / p.u);
+            sheet(*p.range(q.to), at.x / growth(at.z), flightTime(q.age).landed,
+                  roomOf(p.beats, p.f.scene.messages[static_cast<std::size_t>(q.index)].key));
+        }
+}
+
+// What flies between the eye and the land: few large and quick, many fine and slow.
+void motes(Picture& p)
+{
+    const auto mote = [&](int count, float z, float size, float bright, V3 way, float life, Key seed) {
+        const float k = growth(z);
+        Emitter     e;
+        e.at       = {120 * k, 0, z};
+        e.spreadX  = kX * (1750 * k);
+        e.spreadY  = kY * (1000 * k);
+        e.depth    = 160;
+        e.count    = count;
+        e.life     = life;
+        e.velocity = way;
+        e.wander   = 46;
+        e.size     = size;
+        e.sizeEnd  = size * 1.15f;
+        e.color    = Col{.80f, .34f, .40f} * bright;
+        e.colorEnd = Col{.55f, .26f, .60f} * bright;
+        e.twinkle  = .7f;
+        e.seed     = seed;
+        p.f.g.emit(e);
+    };
+    mote(8, -1500, 34, .020f, {-68, 10, 0}, 17, 41);
+    mote(26, -1300, 13, .045f, {-74, 16, 0}, 15, 42);
+    mote(90, -900, 4.5f, .12f, {-64, 20, 0}, 13, 43);
+    mote(300, -500, 2.0f, .42f, {-52, 24, 0}, 10, 44);
+    mote(420, 200, 1.7f, .50f, {-50, 14, 0}, 12, 45);
 }
 
 // ------------------------------------------------------------------- picture
@@ -1370,6 +2509,7 @@ void draw(Frame& f)
 {
     setStyle(f);
     Picture p = survey(f);
+    gather(p);
     findRoofs(p);
     air(p);
 
@@ -1382,30 +2522,36 @@ void draw(Frame& f)
         return p.of[static_cast<std::size_t>(a.session)] < p.of[static_cast<std::size_t>(b.session)];
     });
 
+    for (Drawable& d : panels)
+        d.presence = openness(p, d);
+
     g.setScale(land);
     drawLand(p);
     fires(p);
+    blows(p);
     for (const Drawable& d : panels)
         posts(p, *p.range(d.session), d);
+    for (const Drawable& d : panels)
+        boulder(p, *p.range(d.session), d);
     g.setScale(look);
 
     conflicts(f, kCream * .40f, [&](int a, int b) {
         const V3 from = bodyPoint(p, *p.range(a)) * p.u, to = bodyPoint(p, *p.range(b)) * p.u;
         return Curve{from, mix(from, to, .33f), mix(from, to, .67f), to};
     });
-    FlightInk ink;
-    ink.hot   = Col{1.0f, .74f, .52f} * 2.0f;
-    ink.cold  = mix(kOrchid, kPeach, .6f) * .8f;
-    ink.link  = mix(kOrchid, kPeach, .6f) * .035f;
-    ink.width = 3.2f;
-    flights(f, ink, [&](const Flight& m) { return messagePath(p, m); });
+    messages(p);
+
+    g.setScale(land);
+    motes(p);
+    g.setScale(look);
 
     for (const Range& r : p.ranges)
         nameOf(p, r);
     for (const Drawable& d : panels)
         slab(p, *p.range(d.session), d);
 
-    stream(f, kPeach * 1.1f, Col{.86f, .60f, .72f} * .75f);}
+    stream(f, kPeach * 1.1f, Col{.86f, .60f, .72f} * .75f);
+}
 
 } // namespace
 
