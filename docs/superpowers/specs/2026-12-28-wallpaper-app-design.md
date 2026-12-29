@@ -210,7 +210,7 @@ Rules that follow from the data:
 
 ## Effects
 
-Each effect with the signal that drives it. What is not in these tables does not move or light up.
+Each effect with the signal that drives it. Apart from the atmosphere, what is not in these tables does not move or light up. How it moves is in [Motion](#motion).
 
 ### In every look
 
@@ -369,35 +369,242 @@ They are design work for the build, not open questions.
 - Subagents, task lists, conflicts and up to 12 sessions were only tested with copied records in Arcology, Slipstream, Ridgeline and Abyss, and not at all in Cerebrum. No recorded moment had a task list, so the pictures show none.
 - Arcology needs up to 2 seconds to find its layout. The layout runs on the feed thread, so frames are not held up, but the search has to become faster.
 
+## Motion
+
+The user approved the still pictures and rejected the first live version: very little animation, no atmosphere, and no sign of what happens when a session or subagent appears. This section is the answer. There is no sound, but every event should look as if it had one.
+
+Cortex and Cerebrum exist as moving prototypes, and their values come from there. The other six are written descriptions that follow the same rules and still have to be tried.
+
+### Rules
+
+1. **Attack, impact, ring-out.** An event reaches its peak in at most 60 ms, or it charges visibly first and then strikes. After that it rings out for 0.8 to 3 seconds. Nothing fades in and out evenly.
+2. **The surroundings react.** An impact sends out a front that pushes shapes, letters, particles and haze as it passes.
+3. **Loudness has an order.** Session appears or ends, message lands, starts waiting, subagent born or finished, compaction, wakes, tool call, result. A louder event dims or displaces a quieter one, never the other way round.
+4. **Calm makes the hits.** Between events the picture is dark enough and quiet enough for the next one to count. Impacts get their strength from the contrast, not from more light.
+5. **Working is always visible, waiting is always calm.** A working session moves all the time, unevenly. An idle one breathes once in about 7 seconds. "Waiting on background work" is half bright and dashed. Only "waiting for the user" is red.
+6. **Only real events strike.** Every flash, front and burst has an entry in the event list of the scene. Continuous life may depend on a state, never on chance. The atmosphere is the one exception and never looks like data.
+7. **Everything is a function of the clock.** Effects are computed from the time of their event, without state from frame to frame. A dropped frame changes nothing, and any moment can be rendered alone for a test.
+8. **Nothing is replayed.** After a pause or a start, events from before do not strike. Their quiet traces are there.
+
+### Brightness
+
+Set by the user on the HDR desktop. It holds for all looks.
+
+- Steady light stays at about SDR white or below. Only short impacts go above it, to at most 1.6 times SDR white.
+- Session names are readable at every moment, also under a flash.
+- Calls of one session share their light: each is multiplied by `min(1, (120 / calls)^0.7)`. Every look has to pass with 600 calls in one session.
+- Plain white areas last at most about 0.1 seconds. After that a flash shows structure: rays, sparks, folds.
+- Check: the share of the picture above white, once a second over a recorded stretch. Its median is at most 0.5 percent.
+
+### What the core provides
+
+| Part | Use |
+|---|---|
+| Event list | Session appears, ends, waits, rests, wakes, compacts; subagent born, finished; call starts, result arrives; message charges, launches, lands |
+| Fronts | At most 16 at a time, the strongest stay, at most 5 of them from calls. A point `q` moves away from the center by `power * exp(-age * decay) * exp(-((d - speed * age) / width)^2)`. Applied to shapes, particles and haze, and as a slight refraction in the last pass. Letters move as whole glyphs. Names and the stream at the top ignore them |
+| Particles | Computed on the graphics card from an emitter and the time, at most 60,000 per frame |
+| Volume | Haze marched in quarter size, with structure at several scales and dark lanes, lit by the positions and states of the sessions |
+| Shafts | Light drawn outward from the brightest sessions, cut by what stands in the way |
+| Depth | Moving camera, depth of field for shapes and dust. Text stays sharp |
+| Panels | Open from a line, close to a line, grow with their rows. New rows type themselves in within 0.1 to 0.4 seconds behind a cursor, and older rows slide up |
+
+The layout reserves room for the camera, see the values of each look. A place is kept free as long as a thing is visible, including its exit, so nothing jumps when something comes or goes.
+
+### Timing shared by all looks
+
+| Event | Course |
+|---|---|
+| Tool call | Peak within 60 ms, over in about 0.4 s, afterglow up to 3 s |
+| Result | A light runs back to the session in about 0.4 s. Weaker than the call |
+| Message | 0 to 0.6 s charge at the sender, 1.5 s flight with trail and words, impact at 2.1 s, ring-out until about 4.5 s. The words are gone 0.2 s after the impact |
+| Session appears | 1.0 to 1.6 s gathering, ignition, name at about 2.0 s, terminal at about 2.3 s |
+| Session ends | Panel closes first, light drains for about 1.2 to 1.6 s, last strike, remains drift for up to 4 s |
+| Subagent born | Leaves its parent, arrives after 0.9 to 1.3 s, panel opens on impact |
+| Subagent finishes | Panel folds in 0.4 s, travels back, arrives at the parent at about 1.0 to 1.2 s |
+| Starts waiting | A short stop, red spreads in about 0.7 to 0.9 s, two heavy beats, then a slow pulse every 2.3 to 2.6 s |
+| Wakes from waiting | The red breaks in one strike, the color of the look floods back within 0.8 to 1.5 s |
+| Compaction | 0.75 s inward, a hold, opens again at about 1.55 s. The context display falls with the recorded value |
+
+**When much happens at once.** Calls closer together than 100 ms at the same session share one front. Two big moments on the same session run one after the other: the second waits until the first has struck, at most 1 second. Switches between working and waiting on background work that last less than 400 ms are not shown, because the recorded state can flip several times a second.
+
+### Cortex in motion
+
+Camera: up to 0.072 rad sideways, 0.038 rad up and down, 34 units in depth.
+
+| Event | Choreography |
+|---|---|
+| Always | Filaments sway, light runs inward along them. A working nucleus beats twice every 1.55 s with uneven gaps. Banks of haze drift past each other and take the color of the nearest nucleus |
+| Tool call | A filament whips out in 0.12 s and quivers, light runs to its tip, amber sparks burst there, the nucleus recoils. The call of a subagent flashes its panel first and runs down the link in 0.2 s |
+| Result | A white spark runs down the filament of that call into the nucleus in 0.42 s |
+| Message | The sender drains to a quarter of its light, recoils at launch, and the comet lands with three rings and a push on the receiver |
+| Session appears | Haze and 1,500 particles spiral in to one point within 1.0 s, a beat of darkness, ignition at 1.2 s, filaments grow in a cascade until 2.2 s |
+| Session ends | Filaments are drawn in, the nucleus swells and collapses at 1.25 s, one last ring, embers over a dark patch |
+| Subagent born | The membrane bulges for 0.5 s, a drop tears off on a stretching bridge of light and opens into its panel at 1.25 s |
+| Subagent finishes | The panel folds into a drop, flies back and is swallowed at 1.15 s. The membrane wobbles |
+| Starts waiting | The session freezes for 0.15 s, red spreads from the core, beats at 0.35 and 0.85 s run through the haze |
+| Wakes | Seven white cracks, red shards fly off, teal floods outward until 0.83 s |
+| Compaction | All filaments are pressed into the nucleus, it shrinks to half and turns white, trembles, and opens at 1.55 s with a wide soft front |
+
+### Cerebrum in motion
+
+Camera: up to 0.032 rad sideways, 0.014 rad up and down, 70 units to the side. The brain turns about 30 degrees each way in 41 s, the panels do not.
+
+| Event | Choreography |
+|---|---|
+| Always | Light flows along the folds of working regions. Shafts in the color of each region turn with the brain, dust falls through the projector cone, a slice travels through the brain. The projection dims for 0.15 s about four times a minute |
+| Tool call | A spark runs down the leader line and strikes the region after 0.16 s, gold light spreads into the folds first |
+| Result | A pale green ripple runs back, the new row types itself in |
+| Message | The region of the sender gathers light, a bolt dives through the inside and lights the tissue it passes while the rest dims. On impact the picture tears for 85 ms and a wave runs through all folds |
+| Session appears | A spark hits a dark area, light fills the folds until 1.47 s, two points draw the border, the region ignites at 1.62 s, the leader line shoots out, the terminal opens |
+| Session ends | The leader line retracts, light drains to one point until 1.58 s, the border crumbles into grains that fall into the cone |
+| Subagent born | A piece of light lifts off the region on a thread and bursts into its panel at 0.90 s |
+| Subagent finishes | The panel collapses, the point runs back along the thread and sinks in with a ripple at 0.95 s |
+| Starts waiting | Red creeps in from the border, at 1.2 s a beam slams into the ceiling, the picture tears for 65 ms, red light stands in the haze |
+| Wakes | The beam breaks into pieces that turn green and fall, green sweeps the region in 1.5 s |
+| Compaction | The points of light rush together within 0.75 s, strike, and spread again with three slow rings |
+
+### Substrate in motion
+
+Heavy, electric, mechanical. Camera: a slow glide over the board, as if on a rail.
+
+| Event | Choreography |
+|---|---|
+| Always | Current creeps along the traces of working chips in uneven surges. Heat shimmers above them, dust lies in the light of the headers. Low light rakes across the board and throws long shadows |
+| Tool call | A relay snaps: the bar on the strip slams up in 60 ms, the header flashes, an arc jumps between two pins, the chip dips by a few pixels |
+| Result | A pulse runs back from the part into the pins |
+| Message | Capacitors around the sender charge one after the other, the light races along the trace, throws sparks at every bend, and strikes the receiver. The board bends in a wave and parts rattle in their sockets |
+| Session appears | Traces etch themselves toward an empty place, solder melts and glows, the chip drops from above and seats with a hard impact, pins light up in sequence |
+| Session ends | The strip goes dark bar by bar, a fuse blows with one arc, the chip lifts out, smoke stays over the empty socket |
+| Subagent born | A part breaks out of the edge of the chip, slides along a new trace and clicks into place |
+| Subagent finishes | The part unlocks, is pulled back along its trace and is absorbed. The trace cools from white to amber to dark |
+| Starts waiting | The current stops, a breaker trips with a red arc around the outline, two beats of red light through the board |
+| Wakes | The breaker closes, amber current floods the traces outward |
+| Compaction | All bars of the strip are pushed together into one block by a slider, it glows white, and the freed strip lights up again |
+
+### Orrery in motion
+
+Precise, cold, like large clockwork. Camera: a slow orbit around the fixed tilt.
+
+| Event | Choreography |
+|---|---|
+| Always | Rings turn against each other in small steps, each with a hard stop. Ice dust hangs in depth and catches the light of the dials. Shafts fall between the rings |
+| Tool call | The hand strikes the tick at the top, the tick flares gold, the ring jerks one step and swings back like a bell |
+| Result | A glint runs around the ring back to the hub |
+| Message | The rings of the sender align and wind up, the comet is slung off tangentially, and is caught by the outer ring of the receiver, which spins from the impact and slows down |
+| Session appears | Fragments of rings fly in out of the dark, interlock from the outside in, the last one locks with a strike, the hub lights up |
+| Session ends | The rings lose their rhythm, stop one after the other, tilt apart and drift away as splinters |
+| Subagent born | A small ring is released from the hub, swings out on a widening orbit and locks at its place |
+| Subagent finishes | Its orbit decays in a spiral into the hub, which rings |
+| Starts waiting | All rings stop dead. One of them turns red, two strokes like a tower clock, then a slow red sweep |
+| Wakes | The movement releases, all rings catch up with a fast run and settle into their beat |
+| Compaction | The rings slide into each other to one thick white band, which opens again with fewer ticks |
+
+### Arcology in motion
+
+A city at night in rain and smog. Camera: a slow flight over the roofs.
+
+| Event | Choreography |
+|---|---|
+| Always | Banks of smog drift between the towers and take their light, rain falls at several depths, wet streets mirror the signs. Signs of working towers hum unevenly |
+| Tool call | A window slams on, a band of light shoots up the tower in 0.2 s, the roof sign flares, smog above it lights up |
+| Result | Light falls down the elevator shaft back to the ground |
+| Message | The tower pulls light up from its base, the bolt leaves the roof, races along the elevated road, pulls the rain behind it and hits the receiving tower. Windows around it flash in a ring that runs through the streets |
+| Session appears | The ground breaks open with light, the frame of the tower rises storey by storey with impacts that get faster, the roof sign ignites last |
+| Session ends | Power fails from the top down, storey by storey, the sign flickers once and dies, the dark tower sinks into the smog |
+| Subagent born | A craft drops off the roof, draws a cable behind it, and hangs up its billboard at its place |
+| Subagent finishes | The billboard folds, the craft returns and lands, the roof lights up in a ring |
+| Starts waiting | The tower goes dark for 0.15 s, the red outline draws itself upward, the beacon fires a column into the clouds, two beats light the smog from below |
+| Wakes | The column breaks off, the windows switch back on from the bottom up |
+| Compaction | Lit windows fall down through the storeys and gather in the lobby, a white block of light, then the lowest storeys light up again |
+
+### Slipstream in motion
+
+Speed. Camera: the view leans into the bends of the tunnel, the vanishing point drifts.
+
+| Event | Choreography |
+|---|---|
+| Always | The tunnel bends slowly, fog tears past in shreds, streaks at several speeds. Rails of working lanes vibrate |
+| Tool call | A bar slams into the mouth of the lane and is ripped away into the depth, with a pressure wave down the lane |
+| Result | A spark comes back out of the depth and strikes the mouth |
+| Message | Air is sucked toward the sender, the bolt shoots across the open middle on a curve, its wake twists the fog, and on impact a ring of pressure races down the whole tunnel |
+| Session appears | A point of light far away at the vanishing point rushes nearer, tears a new lane open behind it and stops at the mouth with a boom |
+| Session ends | The lane tears loose at the mouth, whips once and is pulled into the depth until it is a point that goes out |
+| Subagent born | A splinter peels off the lane, spirals around it once and locks in beside it |
+| Subagent finishes | It is caught by the lane again, dives in, and a swelling runs down the rails |
+| Starts waiting | The lane brakes hard: bars bunch up, sparks fly from the rails, everything turns red. Two pulses run into the depth |
+| Wakes | The jam bursts, the bars shoot away all at once |
+| Compaction | The bars of the lane collapse into one white ring that is fired into the depth |
+
+### Ridgeline in motion
+
+Slow and huge, thunder instead of clicks. Camera: a slow travel sideways, so that near ridges pass in front of far ones.
+
+| Event | Choreography |
+|---|---|
+| Always | Mist flows through the valleys, light of the aurora falls in curtains and moves, snow drifts off the crests of working ridges, the water mirrors all of it |
+| Tool call | The rock at the right edge is thrust up in 80 ms, a spark bursts on the summit, stones and light run down the slope |
+| Result | A glimmer runs down the slope into the river |
+| Message | Lightning gathers inside the ridge, a meteor rises, lights valleys and mist along its way and hits the other ridge. Light runs along the whole crest, mist is pushed aside, the water rises in rings |
+| Session appears | The ground shakes, cracks glow in the dark plain, the ridge pushes up in three heavy thrusts, its crest line catches fire from left to right |
+| Session ends | The crest goes out, the ridge breaks from the summit down and sinks into rising mist |
+| Subagent born | A boulder of light breaks off the crest, rolls down and comes to rest as a small hill with its panel |
+| Subagent finishes | The hill dissolves into sparks that climb back up to the crest |
+| Starts waiting | The wind stops. The signal fire strikes up red, two beats of red light over snow and clouds, then it burns slowly |
+| Wakes | A gust blows the fire out, coral light runs along the crest |
+| Compaction | The peaks sink into the ridge like a wave running to the right, one bright line stays, and new summits grow from it |
+
+### Abyss in motion
+
+Weight and drag. Everything has a bow wave and swings after. Camera: drifts with a slow current.
+
+| Event | Choreography |
+|---|---|
+| Always | Light from the surface falls in moving shafts. Plankton at several depths lights up in the wake of whatever moves. Working animals swim with strong uneven strokes, their strands follow late |
+| Tool call | One hard stroke of the bell in 60 ms, a bead shoots into the strand, a pressure ring pushes plankton aside |
+| Result | A bead climbs the strand back into the bell |
+| Message | The bell fills with light and contracts, a dart shoots off with a cavity of bubbles behind it, and on impact the other animal is thrown back, its strands whirl, plankton lights up in a sphere |
+| Session appears | Plankton gathers into a ball from all sides, a dark pulse, a bell unfolds with a first huge stroke, strands grow downward |
+| Session ends | The strokes get weaker, the light withdraws into the center, the animal lets go and sinks as a rain of glowing flakes |
+| Subagent born | A bud swells on the rim, tears off, and swims to its place in three quick strokes on its cord |
+| Subagent finishes | It is reeled in by the cord and merges with the bell, which flares |
+| Starts waiting | The animal stiffens, red spreads from the rim, two deep beats push the water, then a slow red glow |
+| Wakes | It shakes, red scales come off, color floods back with a strong stroke |
+| Compaction | Strands and beads are drawn up into the bell, it closes to a white sphere, then opens again with short strands |
+
 ## Rendering
 
-**Frame.** One background pass at quarter size, all shapes and glyphs as instanced quads from one buffer (96 bytes each) in one draw call, a bloom chain of seven steps, one pass for tone mapping. Colors are linear FP16 from start to end.
+**Frame.** One background pass, with the haze at quarter size. All shapes and glyphs as instanced quads from one buffer (96 bytes each), and one draw call per particle emitter in between, in painter's order. Then a bloom chain of seven steps, one pass for light shafts, and one for refraction and tone mapping. Colors are linear FP16 from start to end.
 
 **Text.** DirectWrite rasterizes glyphs in grayscale at their real pixel size into one atlas, and the renderer places them. Windows Terminal splits the work in the same way. Tilted panels sample the atlas with mips and anisotropic filtering. Text on a working session is never smaller than 13 pixels at 100 percent scaling, and grows with the scaling of the monitor. Direct2D per frame was rejected because each switch costs a flush. Distance fields are weaker at these sizes and stay an option for large names only.
 
-**HDR.** The swap chain is FP16 scRGB in both modes. In HDR the picture is scaled by the user's SDR white level, which is 240 nits on this display, and highlights such as streak heads may go to about 3 times that. In SDR a tone curve brings them back to white. A change of the HDR switch shows up in `IDXGIFactory1::IsCurrent`, which is checked at each wake-up and once a second.
+**HDR.** The swap chain is FP16 scRGB in both modes. In HDR the picture is scaled by the user's SDR white level, which is 240 nits on this display, and short highlights may go to 1.6 times that, see [Brightness](#brightness). In SDR a tone curve brings them back to white. A change of the HDR switch shows up in `IDXGIFactory1::IsCurrent`, which is checked at each wake-up and once a second.
 
 **High DPI.** The manifest asks for per-monitor DPI awareness. Everything is laid out in physical pixels, with one atlas per scale in use.
 
 **Several monitors.** One host window and one swap chain per monitor, one device per graphics adapter. Each monitor has the look of the tray menu; the primary monitor shows all sessions, and further monitors show the same scene laid out for their shape. A monitor can be switched off in the settings. The adapter is found through the output that owns the monitor: this machine has two adapters named RTX 4090, and the virtual display reports a third id of its own.
 
-**Frame rate.** 60 frames a second while something moves that a person follows: a message, a new panel, a layout change. 30 otherwise. A waitable swap chain with one frame of latency sets the pace, and the scene is a function of time, so a change of rate does not change speed. The user can fix the rate at 30.
+**Frame rate.** A steady 60 frames a second whenever the picture is visible, because camera, haze and sessions always move. Smoothness comes before saving power. A waitable swap chain with one frame of latency sets the pace, and the scene is a function of time, so a change of rate does not change speed. The user can fix the rate at 30.
 
 ### GPU budget
 
-| | Budget at 2940x1848 | Measured in the prototype, nine-session scene |
-|---|---|---|
-| Cortex | 0.5 ms | 0.21 ms |
-| Substrate | 0.5 ms | 0.23 ms |
-| Orrery | 0.5 ms | 0.20 ms |
-| Cerebrum, Arcology, Slipstream, Ridgeline, Abyss | 0.5 ms each | Not measured yet, the card was in use |
-| Quiet scene, the first three | 0.3 ms | 0.17 ms |
-| Memory on the card | 300 MB | 115 MB, without swap chain |
-| Building a frame on the processor | 1.0 ms | 0.4 to 0.7 ms |
+The budget for every look is 2 ms a frame at 2940x1848, as the 95th percentile, together with a steady 60 frames a second. The user raised it from 0.5 ms in favor of motion and atmosphere.
 
-Medians of 84 frames by GPU timestamps, on the RTX 4090 at about 2.6 GHz with no game running. Cortex at 3840x2160 took 0.27 ms. The prototype has no swap chain, so the cost of showing the picture is not in these numbers. Not measured: the effect on a running game, on the encoder and on a local model. Stage 4 measures all three, with the wallpaper visible on a second monitor.
+| | Still picture version, nine sessions | Still picture version, quiet | With motion |
+|---|---|---|---|
+| Cortex | 0.21 ms | 0.17 ms | Prototype, final measurement open |
+| Substrate | 0.23 ms | 0.17 ms | Not built |
+| Orrery | 0.20 ms | 0.17 ms | Not built |
+| Cerebrum | 0.48 ms | 0.42 ms | Prototype, final measurement open |
+| Arcology | 0.29 ms | 0.21 ms | Not built |
+| Slipstream | 0.27 ms | 0.23 ms | Not built |
+| Ridgeline | 0.39 ms | 0.20 ms | Not built |
+| Abyss | 0.27 ms | 0.18 ms | Not built |
 
-0.5 ms at 30 frames a second is 1.5 percent of the GPU, at 60 it is 3 percent. If the median over 5 seconds goes over budget, the app drops to 30 frames, then halves the background and bloom sizes. It never drops data. It also asks Windows for low GPU priority, so a game goes first.
+Medians by GPU timestamps on the RTX 4090 with no game running, drawn offscreen, so the cost of showing the picture is not included. Memory on the card was about 115 MB, the budget is 300 MB. Building a frame on the processor has a budget of 4 ms as the 95th percentile. Ridgeline took 4.6 ms in the still picture version and has to become cheaper.
+
+**First live run** on the desktop, 60 Hz and HDR: Cerebrum 58.6 frames a second with 31 frames over 25 ms, Cortex 59.4 with 10, and single gaps of up to 234 ms. The cause is not known yet. A steady 60 is therefore not proven. Not measured either: the effect on a running game, on the encoder and on a local model. Stage 4 measures all three, with the wallpaper visible on a second monitor.
+
+2 ms at 60 frames a second is 12 percent of the GPU. If the 95th percentile over 5 seconds goes over budget, the app first takes fewer steps through the haze and fewer particles, then smaller bloom sizes, and only then drops to 30 frames. It never drops data. It also asks Windows for low GPU priority, so a game goes first.
 
 **Lost device.** Drop everything, find the adapter again, rebuild, and wait longer after each failed try. The scene lives outside the renderer and is not affected.
 
@@ -515,7 +722,7 @@ Do not take over: the scene files, the scripts that build them, the layout searc
 Calls made while designing, for a check while reading:
 
 - No Qt in the app. Tray and settings in plain Win32.
-- 60 frames a second only while something moves that a person follows, otherwise 30.
+- 60 frames a second whenever the picture is visible. The choice of 30 stays in the settings.
 - The hide shortcut is Ctrl+Alt+W, and hidden survives a restart.
 - A streak starts with the confirmed delivery, up to about a second after the call.
 - Further monitors show the same scene and the same look.
