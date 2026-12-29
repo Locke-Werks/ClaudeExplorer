@@ -14,6 +14,13 @@
 
 ---
 
+This repository ships two programs. **Claude Explorer** is the window described
+below: [download](https://github.com/Locke-Werks/ClaudeExplorer/releases/latest).
+**Wetware** is a live wallpaper of the same sessions, behind your desktop icons:
+[release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.0.0),
+[installer](https://github.com/Locke-Werks/ClaudeExplorer/releases/download/wetware-v1.0.0/Wetware-Setup.exe),
+[what it is](#wetware).
+
 [![Claude Explorer demo](https://img.youtube.com/vi/eFZSu8pUQnI/maxresdefault.jpg)](https://www.youtube.com/watch?v=eFZSu8pUQnI)
 
 *Demo: every Claude Code session on one canvas (1:14)*
@@ -51,6 +58,62 @@ selection and no menu, because there is nothing here to act on: the session is
 where work gets done, and a viewer that let you poke at it from the side would
 be a worse terminal. It answers one question, which is the one a terminal
 cannot: what is the shape of what is running.
+
+## Wetware
+
+<img src="assets/wetware-cortex.webp" alt="Wetware in the look Cortex, drawn from invented sessions">
+
+*The look Cortex, drawn from invented sessions.*
+
+Wetware is a live wallpaper that draws every Claude Code session on this machine
+behind the desktop icons: sessions, subagents, terminals, tool calls, task lists
+and the messages between sessions. Every text, number, link and pulse comes from
+a real session. Only the scenery, such as haze, water or an unlit city, is there
+for its own sake.
+
+**It puts real session text on your desktop:** prompts, commands, file paths,
+terminal output, messages. Press `Ctrl+Alt+W` before you share your screen. The
+wallpaper then stays hidden, also after a restart, until you show it again.
+
+Get it from the
+[Wetware 1.0.0 release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.0.0).
+It is not marked as the latest release of this repository, because that is
+always Claude Explorer. The two install, update and uninstall separately, and
+each works with or without the other. Both can run at the same time.
+
+There are eight looks:
+
+| | |
+|---|---|
+| Cortex | nerve cells in a dark fluid, a filament for each call of the last hour |
+| Substrate | an amber circuit board, each session a chip |
+| Orrery | dials in ice white and gold, the last hour around the edge |
+| Cerebrum | one holographic brain, each session a region of it |
+| Arcology | a city at night, each session a tower, each call a lit window |
+| Slipstream | the view down a tunnel, each session a lane that runs back an hour |
+| Ridgeline | mountain ranges, as high as the calls were dense |
+| Abyss | deep water, each session a glowing medusa |
+
+In all of them red means a session is waiting for you, and the newest tool calls
+run at the top.
+
+Everything else is in the tray icon. Its menu hides the wallpaper, picks the
+look, and can change the look by itself, every 30 minutes unless you set another
+interval. The settings window chooses the monitors, limits the frame rate to 30,
+changes the shortcut and starts Wetware with Windows.
+
+It stops drawing on a monitor whose desktop is covered by windows, and on all of
+them while the session is locked, the display is off or the machine sleeps.
+
+Wetware brings hooks of its own, registered by `wethook.exe` and tagged
+`"_wetware": true`, so it and Claude Explorer leave each other's entries alone.
+The installer offers them, ticked by default, and the settings window can
+install them later. If only Claude Explorer's hooks are registered, Wetware reads
+their log. With neither there are no tool calls, messages or last hour, only what
+can be read straight off disk. Nothing leaves the machine.
+
+The sections from here to [Requirements](#requirements) are about Claude
+Explorer.
 
 ## Reading it
 
@@ -262,8 +325,14 @@ log line.
 
 ## Requirements
 
-Windows 11. Nothing else: the installer carries its own Qt runtime, and there
-is no configuration file, no account and no network access of any kind.
+Claude Explorer: Windows 11. Nothing else: the installer carries its own Qt
+runtime, and there is no configuration file, no account and no network access of
+any kind.
+
+Wetware: Windows 11 24H2 (build 26100) or newer, and a graphics card with
+Direct3D 11. It uses no Qt. Before 24H2 Windows keeps the desktop icons in a
+different window, where Wetware does not look for them. The installer checks only
+for build 22000, so on an older Windows 11 it installs but no wallpaper appears.
 
 Claude Explorer and ProjectMan can be installed together. They keep separate
 logs and tag their hook entries differently, so neither disturbs the other's
@@ -277,13 +346,21 @@ cmake --build --preset vs
 ```
 
 Qt 6.5 or newer, MSVC, x64. There is no third-party dependency to fetch and no
-network step in the build.
+network step in the build. This builds both programs.
 
-`ctest --test-dir build/vs -C Debug` runs the viewer's tests, on made-up
-sessions and without opening a window.
+Wetware alone builds without Qt:
+
+```
+cmake -S . -B build/wetware -DCX_BUILD_GUI=OFF -DCX_BUILD_TESTS=ON -DCX_HARDENING=ON
+cmake --build build/wetware --config Release --parallel
+```
+
+`ctest --test-dir build/vs -C Debug` runs the tests of both, on made-up sessions
+and without opening a window. For the build without Qt it is
+`ctest --test-dir build/wetware -C Release -R wetware`.
 
 `scripts/test-hooks.ps1` exercises install, repair, the receiver and uninstall
-against a scratch settings file. It runs under `CX_HOOK_ROOT`, which moves both
+against a scratch settings file, for Wetware's receiver with `-Product Wetware`. It runs under `CX_HOOK_ROOT`, which moves both
 the settings path and the event log into a temporary directory, so it cannot
 reach the real `~/.claude/settings.json`.
 
