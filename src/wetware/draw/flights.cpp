@@ -103,11 +103,9 @@ void impact(Canvas& g, const FlightInk& ink, const Curve& c, float age, float th
     Emitter e;
     e.at       = at;
     e.ball     = 14;
-    e.outward  = 900;
     e.drag     = 3.2f;
-    e.velocity = norm(at - c.at(.94f)) * 420.f;
     e.gravity  = {0, 60, 0};
-    e.count    = 420;
+    e.count    = 140;
     e.life     = 1.5f;
     e.vary     = .6f;
     e.age      = age;
@@ -116,8 +114,16 @@ void impact(Canvas& g, const FlightInk& ink, const Curve& c, float age, float th
     e.stretch  = .035f;
     e.color    = hot * .9f;
     e.colorEnd = ink.cold * (.3f * there);
-    e.seed     = seed + 2;
-    g.emit(e);
+    // At one speed they would stand on the shell of a ball.
+    const V3 on = norm(at - c.at(.94f));
+    for (int i = 0; i < 3; ++i) {
+        const float fast = 1 - .33f * static_cast<float>(i);
+        e.outward        = 760 * fast;
+        e.velocity       = on * (620 - 240 * fast);
+        e.wander         = 24 + 14 * static_cast<float>(i);
+        e.seed           = seed + 2 + static_cast<Key>(i);
+        g.emit(e);
+    }
 }
 
 } // namespace

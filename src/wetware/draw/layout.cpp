@@ -265,7 +265,13 @@ Layout findLayout(const Look& look, const Scene& scene, const Metrics& metrics, 
             }
             return l;
         };
-        if (attempt(list(true, false, true), 1, previous, atFloor, out) ||
+        // A look does not know the place of a session that is leaving, so nobody
+        // grows into it before the exit is over.
+        const bool leaves = std::any_of(
+            scene.sessions.begin(), scene.sessions.end(),
+            [&](const Session& q) { return q.life.goneMs && previous->session(q.key); });
+        if ((leaves && attempt(list(false, false, false), 1, previous, atFloor, out)) ||
+            attempt(list(true, false, true), 1, previous, atFloor, out) ||
             attempt(list(true, false, false), 1, previous, atFloor, out) ||
             attempt(list(false, false, false), 1, previous, atFloor, out) ||
             attempt(list(false, true, false), 1, previous, atFloor, out)) {

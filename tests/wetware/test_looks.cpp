@@ -208,6 +208,35 @@ TEST(aNewPanelMovesNothing)
     }
 }
 
+// It is still seen going, so nobody may take its place yet.
+TEST(nobodyGrowsWhileASessionLeaves)
+{
+    check::PlainGlyphs glyphs;
+    for (const Look* look : looks()) {
+        for (const int n : {5, 9, 14}) {
+            Scene        s = check::madeUp(n);
+            const Layout a = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
+            const auto   leaver =
+                std::find_if(s.sessions.begin(), s.sessions.end(), [&](const Session& q) {
+                    return !q.life.goneMs && !q.rows.empty() && a.session(q.key);
+                });
+            CHECK_NOTE(a.complete && leaver != s.sessions.end(), where(*look, n));
+            if (!a.complete || leaver == s.sessions.end())
+                continue;
+            leaver->life.goneMs = check::kSceneNow - 50;
+
+            const Layout b = findLayout(*look, s, glyphs, kW, kH, 1, &a);
+            CHECK_NOTE(b.complete && b.session(leaver->key), where(*look, n));
+            for (const Place& p : a.panels) {
+                const Place* q = b.panel(p.key);
+                CHECK_NOTE(q && std::fabs(q->x - p.x) < .5f && std::fabs(q->y - p.y) < .5f &&
+                               q->w == p.w && q->h == p.h,
+                           where(*look, n) + " changed a panel");
+            }
+        }
+    }
+}
+
 TEST(theSameSceneGivesTheSamePicture)
 {
     check::PlainGlyphs glyphs;
