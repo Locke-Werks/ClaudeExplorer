@@ -29,7 +29,8 @@ std::string promptLine(std::string_view text);
 
 // The last `lines` rows a transcript would show in a terminal, oldest first,
 // each cut to kTermChars: what was said, the tools called, and the first line of
-// each result. A file that has not changed is not read again by the same thread.
+// each result. Lines without words are left out, and a line that repeats the one before
+// it is there once. A file that has not changed is not read again by the same thread.
 std::vector<OutputLine> transcriptTail(const fs::path& transcript, std::size_t lines);
 
 // Every tool_use and tool_result block of the calls `ids`, in the order of the

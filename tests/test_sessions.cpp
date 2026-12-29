@@ -335,8 +335,35 @@ private slots:
         append(file, used("t1", "mcp__lamp_shop__count", R"({"after":7})"));
         append(file, used("t2", "Lamps", "{}"));
         QCOMPARE(texts(transcriptTail(file, 9)),
-                 (Lines{"<b>said</b> <summary>", "Monitor event: \"lamps\"",
-                        "Monitor event: \"lamps\"", "7 lit", "> count", "> Lamps"}));
+                 (Lines{"<b>said</b> <summary>", "Monitor event: \"lamps\"", "7 lit", "> count",
+                        "> Lamps"}));
+    }
+
+    void blankAndRepeatedLinesAreNotShown()
+    {
+        QTemporaryDir     dir;
+        const fs::path    file = fs::path(dir.path().toStdWString()) / L"repeats.jsonl";
+        const std::string note = R"({"type":"user","message":{"content":)"
+                                 + quoted("<task-notification>\n<summary>Monitor event: \"lamps\""
+                                          "</summary>\n</task-notification>")
+                                 + "}}";
+        const auto result = [](const char* text) {
+            return R"({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":)"
+                   + quoted(text) + "}]}}";
+        };
+        append(file, note);
+        append(file, said("."));
+        append(file, note);
+        append(file, result(""));
+        append(file, note);
+        append(file, said("Two lamps"));
+        append(file, result("  "));
+        append(file, said("..."));
+        append(file, note);
+        append(file, result("Two lamps"));
+        QCOMPARE(texts(transcriptTail(file, 9)),
+                 (Lines{"Monitor event: \"lamps\"", "Two lamps", "Monitor event: \"lamps\"",
+                        "  Two lamps"}));
     }
 
     void aSessionsTranscriptIsInItsProject()

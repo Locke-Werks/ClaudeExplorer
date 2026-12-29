@@ -212,9 +212,13 @@ std::vector<OutputLine> parseWindow(const fs::path& file, std::int64_t window, s
     }
 
     const auto push = [&rows](std::string s, OutputLine::Tone tone) {
-        if (s.empty())
+        // A lone "." is what a turn that has nothing to say ends with.
+        if (s.find_first_not_of(" .") == std::string::npos)
             return;
-        rows.push_back({cutTo(std::move(s), kTermChars), tone});
+        s = cutTo(std::move(s), kTermChars);
+        if (!rows.empty() && rows.back().text == s)
+            return;
+        rows.push_back({std::move(s), tone});
     };
 
     while (!rest.empty()) {
