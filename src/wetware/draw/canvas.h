@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 // What a look draws on: a list of instanced quads, and nothing of the device.
@@ -308,6 +309,11 @@ public:
     // same depth keep their order.
     void sortByDepth(std::size_t from);
 
+    // What was drawn since `from` goes on top of everything once the look is done:
+    // liftRaised() moves it there.
+    void raise(std::size_t from) { raised_.push_back({from, inst.size()}); }
+    void liftRaised();
+
     // Says that this area holds text.
     void claim(V3 c, V3 ux, V3 uy, float hw, float hh);
 
@@ -326,6 +332,8 @@ private:
     void  note(const std::string& s, float size);
     void  push(Inst i);
     float widthOf(Font f, float size, const std::string& s) const;
+
+    std::vector<std::pair<std::size_t, std::size_t>> raised_;
 
     Glyphs* glyphs_ = nullptr;
     float   scale_  = 1;

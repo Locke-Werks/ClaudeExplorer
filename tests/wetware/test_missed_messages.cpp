@@ -313,7 +313,7 @@ TEST(startReplaysNothing)
 
 // ---------------------------------------------------------------- the drawing
 
-TEST(pastFlightIsDimAndKeepsItsAge)
+TEST(pastFlightHasFullLightAndKeepsItsAge)
 {
     const Scene    s      = check::withPast(check::madeUp(5), 0, 2);
     const Key      key    = keyOf("past-message");

@@ -16,7 +16,7 @@ New in 1.0.1:
 
 - Messages delivered while the desktop was covered or Wetware was hidden are shown
   when the desktop is visible again: up to eight from the last hour, oldest first,
-  dimmer than new ones and marked "earlier" with the time of delivery.
+  marked "earlier" with the time of delivery.
 - The installer refuses Windows builds below 26100. Version 1.0.0 installed there,
   but no wallpaper appeared.
 

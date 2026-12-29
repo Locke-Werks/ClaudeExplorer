@@ -2157,8 +2157,7 @@ void messages(Frame& f, const Tunnel& u, const std::vector<Lane>& lanes, const s
         const float after = std::max(0.f, time.landed), gone = sat(after / .30f);
         const float tail = std::min(1.f, std::max(0.f, h - .52f) + (after > 0 ? .52f * ease(gone) : 0));
         // Even one that has to share the moment stays the brightest thing in the air.
-        // A past one does not.
-        const float bright = m.past ? .25f * there : there * (.55f + .45f * room);
+        const float bright = there * (.55f + .45f * room);
         wake(g, u, c, h, std::max(0.f, h - .75f), after, .9f * bright);
         if (tail < h) {
             stroke(g, c, 46, .5f * u.px, w * 2.4f * (1 - gone), hot * bright, 0, 1, tail, h);
@@ -2219,7 +2218,7 @@ void messages(Frame& f, const Tunnel& u, const std::vector<Lane>& lanes, const s
         const float clear = 90 * u.px;
         // Dark behind them, because they pass over the bars.
         const float shown = std::min(g.width(Font::Mono, 17, m.words), h * L - clear);
-        if (shown > 0) {
+        if (shown > 0 && !m.past) {
             const V3 ux = along * way, uy{-ux.y, ux.x, 0};
             g.rect(head - along * (shown / 2) - uy * 14.f, ux, uy, shown / 2 + 6, 11, 5, 0, {}, 0,
                    .72f * there * words);

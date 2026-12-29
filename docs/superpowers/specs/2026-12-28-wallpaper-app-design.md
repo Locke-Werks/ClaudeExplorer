@@ -665,7 +665,7 @@ draw(monitor) = not hidden by the user
 1. Reading goes on while paused, so the board is current. Pausing stops drawing, not data.
 2. While paused, changes go into the scene without animation.
 3. On resume the layout settles fully, clocks restart, and one complete frame is presented before the next one moves.
-4. Calls from before the resume do not flash. Their quiet traces (ticks, the stream) are there. Messages delivered while nothing was visible fly afterwards (since 1.0.1): the newest eight of the last hour, oldest first, 4.5 s apart, dimmer than live ones and with the time of delivery before their words. They have no events and nothing live waits for them. A program start replays nothing.
+4. Calls from before the resume do not flash. Their quiet traces (ticks, the stream) are there. Messages delivered while nothing was visible fly afterwards (since 1.0.1): the newest eight of the last hour, oldest first, 4.5 s apart, with as much light as live ones and with the time of delivery before their words, which stand upright above the head and above the panels. They have no events and nothing live waits for them. A program start replays nothing.
 5. If another monitor kept drawing, the resumed one joins its current state.
 
 After sleep the last hour has a gap where the machine slept, as it should.

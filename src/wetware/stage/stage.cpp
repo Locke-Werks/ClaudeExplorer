@@ -273,6 +273,7 @@ bool Stage::draw(Canvas& g, Glyphs& glyphs, std::int64_t now, double t, Shown& o
     g.begin(glyphs, on->scale, out.style.dist);
     Frame f{*look_, g, *scene_, *on, now, t, on->W / on->scale, on->H / on->scale, out.style};
     look_->draw(f);
+    g.liftRaised();
     return true;
 }
 

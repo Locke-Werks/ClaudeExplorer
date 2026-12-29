@@ -105,8 +105,7 @@ changes the shortcut and starts Wetware with Windows.
 It stops drawing on a monitor whose desktop is covered by windows, and on all of
 them while the session is locked, the display is off or the machine sleeps.
 Messages delivered meanwhile are shown when you are back: up to eight from the
-last hour, oldest first, dimmer than new ones and marked `earlier` with the time
-of delivery.
+last hour, oldest first, marked `earlier` with the time of delivery.
 
 Wetware brings hooks of its own, registered by `wethook.exe` and tagged
 `"_wetware": true`, so it and Claude Explorer leave each other's entries alone.

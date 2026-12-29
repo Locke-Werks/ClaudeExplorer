@@ -87,6 +87,7 @@ void Canvas::begin(Glyphs& glyphs, float scale, float dist)
     bursts.clear();
     shocks.clear();
     trails.clear();
+    raised_.clear();
     trailsBefore = kOnTop;
 }
 
@@ -355,6 +356,19 @@ void Canvas::sortByDepth(std::size_t from)
     };
     std::stable_sort(inst.begin() + static_cast<std::ptrdiff_t>(from), inst.end(),
                      [&](const Inst& a, const Inst& b) { return depth(a) > depth(b); });
+}
+
+void Canvas::liftRaised()
+{
+    for (const auto& [from, to] : raised_)
+        for (std::size_t i = from; i < to; ++i) {
+            const Inst top = inst[i];
+            // An empty one stays, because bursts and trails count instances.
+            inst[i]   = {};
+            inst[i].o = top.o;
+            inst.push_back(top);
+        }
+    raised_.clear();
 }
 
 void Canvas::claim(V3 c, V3 ux, V3 uy, float hw, float hh)

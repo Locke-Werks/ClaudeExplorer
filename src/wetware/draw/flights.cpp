@@ -126,6 +126,28 @@ void impact(Canvas& g, const FlightInk& ink, const Curve& c, float age, float th
     }
 }
 
+// The words of a past message, which begin with its time, upright above the head and
+// above all panels. On the path they would turn with it, pass below what lies there
+// and have no room on a short one.
+void pastLabel(Frame& f, const Message& m, V3 head, Col c, float size)
+{
+    constexpr float kLetters = 34;
+
+    Canvas&     g    = f.g;
+    const float w    = std::min(g.width(Font::Mono, size, m.words), size * .6f * kLetters);
+    const float most = std::max({c.r, c.g, c.b, 1e-4f});
+    const float on   = std::min(1.f, most * 3);   // goes out with the flight
+    // All of it stays in the picture.
+    const float grow = std::max(.1f, 1 + head.z * g.scale() / f.style.dist);
+    const float edge = std::max(0.f, f.W / 2 * grow - w / 2 - size * 1.5f);
+    const V3    mid{std::clamp(head.x, -edge, edge), head.y - size * 1.9f, head.z};
+
+    const std::size_t from = g.inst.size();
+    g.rect(mid, kX, kY, w / 2 + size * .5f, size * .8f, size * .25f, 1.5f, c * (.8f * on / most), .05f, .88f * on);
+    g.text(Font::Mono, size, mid + V3{-w / 2, size * .34f, 0}, kX, kY, c * (.85f * on / most), m.words, w + 1);
+    g.raise(from);
+}
+
 } // namespace
 
 std::vector<Flight> flightsOf(const Frame& f)
@@ -156,6 +178,14 @@ void flightWords(Frame& f, const Message& m, const std::function<V3(float)>& at,
                  float head, Col c, float size, float clearStart)
 {
     constexpr std::size_t kLetters = 90;
+
+    if (m.past) {
+        // At least this large on the screen in every look, whatever its scale. A look
+        // without room for words here draws its own.
+        if (clearStart < 1e8f)
+            pastLabel(f, m, at(head), c, std::max(size * 1.25f, 22 * f.layout.ui / f.g.scale()));
+        return;
+    }
 
     std::vector<char32_t> letters;
     Canvas::forEach(m.words.str(), [&](char32_t ch) {
