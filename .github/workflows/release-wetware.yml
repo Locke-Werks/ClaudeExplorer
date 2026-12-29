@@ -1,0 +1,208 @@
+name: release-wetware
+
+# Wetware is released apart from Claude Explorer. release.yml listens to v*,
+# which these tags do not match.
+on:
+  push:
+    tags: ['wetware-v*']
+
+env:
+  # See release.yml for what a stale pin does. pre_install needs v0.4.0.
+  FORGE_VERSION: v0.4.1
+
+jobs:
+  release:
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the version
+        shell: pwsh
+        run: |
+          $tag  = "${{ github.ref_name }}" -replace '^wetware-v', ''
+          $toml = (Select-String -Path installer-wetware.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $src  = Get-Content cmake/WetwareVersion.cmake -Raw
+          $maj  = [regex]::Match($src, 'WET_VERSION_MAJOR (\d+)').Groups[1].Value
+          $min  = [regex]::Match($src, 'WET_VERSION_MINOR (\d+)').Groups[1].Value
+          $pat  = [regex]::Match($src, 'WET_VERSION_PATCH (\d+)').Groups[1].Value
+          $cmake = "$maj.$min.$pat"
+
+          "tag $tag / toml $toml / cmake $cmake"
+          if ($tag -ne $toml)  { throw "tag $tag does not match installer-wetware.toml $toml" }
+          if ($tag -ne $cmake) { throw "tag $tag does not match cmake/WetwareVersion.cmake $cmake" }
+
+      # No Qt on this runner, so a Wetware that needed it would not build.
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -S . -B build/wetware -DCX_BUILD_GUI=OFF -DCX_BUILD_TESTS=ON -DCX_HARDENING=ON
+          if ($LASTEXITCODE -ne 0) { throw 'configure failed' }
+          cmake --build build/wetware --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw 'build failed' }
+
+      # Before staging, so a failure stops the release before anything is signed.
+      - name: Run Wetware's tests
+        run: ctest --test-dir build/wetware -C Release -R wetware --output-on-failure --no-tests=error
+
+      - name: Run the hook tests
+        shell: pwsh
+        run: |
+          ./scripts/test-hooks.ps1 -Product Wetware -Exe build/wetware/bin/Release/wethook.exe
+          ./scripts/test-hooks-together.ps1 `
+            -CxHook build/wetware/bin/Release/cxhook.exe `
+            -WetHook build/wetware/bin/Release/wethook.exe
+
+      - name: Stage the payload
+        shell: pwsh
+        run: ./scripts/stage-wetware.ps1 -BuildDir build/wetware -Config Release
+
+      # The runtime DLLs in the stage folder are signed by Microsoft already.
+      - name: Collect our binaries for signing
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build/tosign | Out-Null
+          Get-Content build/payload-ours-wetware.txt | ForEach-Object {
+            Copy-Item $_ build/tosign/
+            "  $_"
+          }
+
+      # Before forging, not after: Forge extracts payload members verbatim, so
+      # signing the finished installer does nothing for them.
+      - name: Sign the payload
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: https://eus.codesigning.azure.net
+          trusted-signing-account-name: specterpoint
+          certificate-profile-name: specterpoint
+          files-folder: build/tosign
+          files-folder-filter: exe
+          file-digest: SHA256
+          # Certificates are valid for three days. Without the timestamp the
+          # signature stops validating within the week. Not optional.
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify the payload and copy it back
+        shell: pwsh
+        run: |
+          $origins = @{}
+          Get-Content build/payload-ours-wetware.txt | ForEach-Object {
+            $origins[(Split-Path $_ -Leaf)] = $_
+          }
+
+          foreach ($f in Get-ChildItem build/tosign -Filter *.exe) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            "$($f.Name) : $($sig.Status)"
+            if ($sig.Status -ne 'Valid') { throw "$($f.Name) is $($sig.Status)" }
+            if ($null -eq $sig.TimeStamperCertificate) {
+              throw "$($f.Name) has no timestamp; the signature would expire with the certificate"
+            }
+            Copy-Item $f.FullName $origins[$f.Name] -Force
+          }
+
+          # Nothing unsigned may reach the disk of whoever installs this.
+          foreach ($f in Get-ChildItem stage-wetware -Recurse -File) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            if ($sig.Status -ne 'Valid') { throw "$($f.Name) in the payload is $($sig.Status)" }
+          }
+
+      # lwstub.exe is already signed in the release, which is what makes the
+      # embedded uninstaller signed. Forge is public, so the default token is
+      # enough.
+      - name: Fetch Forge
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download $env:FORGE_VERSION --repo Locke-Werks/Forge `
+            --pattern '*.exe' --dir tools
+          foreach ($name in 'lwforge.exe', 'lwstub.exe') {
+            $sig = Get-AuthenticodeSignature "tools/$name"
+            "$name : $($sig.Status)"
+            if ($sig.Status -ne 'Valid') { throw "tools/$name is $($sig.Status)" }
+          }
+
+      # No --sign here: that flag needs a script that exists only in the Forge
+      # repo.
+      - name: Forge the installer
+        shell: pwsh
+        run: |
+          ./tools/lwforge.exe build `
+            --config installer-wetware.toml `
+            --payload stage-wetware `
+            --stub tools/lwstub.exe `
+            --out dist/Wetware-Setup.exe
+          if ($LASTEXITCODE -ne 0) { throw "lwforge exited $LASTEXITCODE" }
+
+      # Last, after resource stamping and the container append have already
+      # rewritten the image.
+      - name: Sign the installer
+        uses: azure/trusted-signing-action@v0
+        with:
+          azure-tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: https://eus.codesigning.azure.net
+          trusted-signing-account-name: specterpoint
+          certificate-profile-name: specterpoint
+          files-folder: dist
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify the installer
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature dist/Wetware-Setup.exe
+          "installer: $($sig.Status)  $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { throw "installer is $($sig.Status)" }
+
+          # Signing appended a certificate table after the container. This is
+          # what proves it did not orphan the payload.
+          ./tools/lwforge.exe inspect dist/Wetware-Setup.exe
+          if ($LASTEXITCODE -ne 0) {
+            throw "the signed installer cannot read its own container"
+          }
+
+      # Catches a /O: id the installer no longer declares, which would fail an
+      # unattended deployment with 1603 and nothing else to go on.
+      - name: Verify the option surface
+        shell: pwsh
+        run: |
+          $report = & dist/Wetware-Setup.exe --check-only /O:claude_hooks=off /O:start_menu=off 2>&1 | Out-String
+          $report
+          if ($report -match 'there is no option named|not a valid option') {
+            throw "an option id was rejected"
+          }
+          if ($report -notmatch '\[ \] claude_hooks' -or $report -notmatch '\[ \] start_menu') {
+            throw "the report does not list both options as off"
+          }
+          # A non-zero exit here can also mean a preflight the runner fails, a
+          # Server build below os_build for example. The text distinguishes them;
+          # the code does not.
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::warning::check-only exited $LASTEXITCODE (likely a runner preflight)"
+          }
+          exit 0
+
+      # Not the latest release of the repository: links to that mean Claude
+      # Explorer.
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = "${{ github.ref_name }}" -replace '^wetware-', ''
+          gh release create "${{ github.ref_name }}" dist/Wetware-Setup.exe `
+            --repo "${{ github.repository }}" `
+            --title "Wetware $version" `
+            --notes-file .github/release-notes-wetware.md `
+            --latest=false

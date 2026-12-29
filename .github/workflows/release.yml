@@ -48,8 +48,9 @@ jobs:
           cache: true
 
       - name: Build
+        # Wetware has a release workflow of its own and must not hold up this one.
         run: |
-          cmake --preset release
+          cmake --preset release -DCX_BUILD_WETWARE=OFF
           cmake --build --preset release
 
       # Here because the ci run on master is cancelled when a release is tagged.

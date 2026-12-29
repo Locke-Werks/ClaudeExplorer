@@ -82,9 +82,45 @@ jobs:
             if ($v -notlike "$cmake*") { throw "$exe reports $v, expected $cmake" }
           }
 
+      # Fails on an import that is neither Windows nor the Visual C++ runtime, so
+      # on any Qt, and on a wethook.exe that needs a DLL beside it at all.
+      - name: Stage Wetware
+        shell: pwsh
+        run: ./scripts/stage-wetware.ps1 -BuildDir build/ci -Config RelWithDebInfo
+
+      - name: Check Wetware's versions agree
+        shell: pwsh
+        run: |
+          $toml = (Select-String -Path installer-wetware.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $src  = Get-Content cmake/WetwareVersion.cmake -Raw
+          $maj  = [regex]::Match($src, 'WET_VERSION_MAJOR (\d+)').Groups[1].Value
+          $min  = [regex]::Match($src, 'WET_VERSION_MINOR (\d+)').Groups[1].Value
+          $pat  = [regex]::Match($src, 'WET_VERSION_PATCH (\d+)').Groups[1].Value
+          $cmake = "$maj.$min.$pat"
+
+          "installer-wetware.toml      $toml"
+          "cmake/WetwareVersion.cmake  $cmake"
+          if ($toml -ne $cmake) { throw "installer-wetware.toml $toml does not match cmake/WetwareVersion.cmake $cmake" }
+
+          foreach ($exe in 'stage-wetware/Wetware.exe', 'stage-wetware/wethook.exe') {
+            $info = (Get-Item $exe).VersionInfo
+            "$exe  $($info.ProductName) $($info.ProductVersion)"
+            if ($info.ProductVersion -ne "$cmake.0") { throw "$exe reports $($info.ProductVersion), expected $cmake.0" }
+            if ($info.ProductName -ne 'Wetware') { throw "$exe says it belongs to $($info.ProductName)" }
+          }
+
+          # The other way round: nothing of Wetware in Claude Explorer's payload.
+          $strays = Get-ChildItem stage -Recurse -File | Where-Object Name -match 'wetware|wethook'
+          if ($strays) { throw "Claude Explorer's payload holds $($strays.Name -join ', ')" }
+
       - name: Run the viewer tests
         run: ctest --test-dir build/ci -C RelWithDebInfo --output-on-failure --no-tests=error
 
       - name: Run the hook tests
         shell: pwsh
-        run: ./scripts/test-hooks.ps1 -Exe build/ci/bin/RelWithDebInfo/cxhook.exe
+        run: |
+          ./scripts/test-hooks.ps1 -Exe build/ci/bin/RelWithDebInfo/cxhook.exe
+          ./scripts/test-hooks.ps1 -Product Wetware -Exe build/ci/bin/RelWithDebInfo/wethook.exe
+          ./scripts/test-hooks-together.ps1 `
+            -CxHook build/ci/bin/RelWithDebInfo/cxhook.exe `
+            -WetHook build/ci/bin/RelWithDebInfo/wethook.exe
