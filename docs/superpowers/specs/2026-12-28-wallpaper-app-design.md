@@ -419,7 +419,7 @@ The picture runs all day, so these are hard limits. The core enforces them, beca
 - At most 0.5 percent of the picture flashes more than 3 times a second.
 - The mean brightness of the picture changes by at most 0.05 of white in 0.1 seconds. The whole picture never goes dark before an impact, only the place around it.
 - The torn picture in Cerebrum belongs to messages only and comes at most every 10 seconds.
-- Check: all three values over a recorded stretch, in the same test as the collision check.
+- Check: all three values over a recorded stretch at the real size of the screen, in the same test as the collision check. A smaller picture undercounts: one Cortex build showed 4 large flashes at half size and 43 at full size.
 
 ### What the core provides
 
@@ -454,21 +454,21 @@ The layout reserves room for the camera, see the values of each look. A place is
 
 ### Cortex in motion
 
-Camera: up to 0.072 rad sideways, 0.038 rad up and down, 34 units in depth.
+Camera at 2940 pixels: a circle of 88 pixels in 25 s, 24 pixels in depth and 0.0075 rad of roll in 31 s, 0.040 rad sideways and 0.030 rad up and down in 37 s. Each session rides its own circle of 17.5 pixels in 12.5 s, and its panels follow slightly behind.
 
 | Event | Choreography |
 |---|---|
-| Always | Filaments sway, light runs inward along them. A working nucleus beats twice every 1.55 s with uneven gaps. Banks of haze drift past each other and take the color of the nearest nucleus |
-| Tool call | A filament whips out in 0.12 s and quivers, light runs to its tip, amber sparks burst there, the nucleus recoils. The call of a subagent flashes its panel first and runs down the link in 0.2 s |
+| Always | Filaments sway, light runs inward along them. A working nucleus has a double beat every 1.9 s, mostly inside the nucleus. Banks of haze drift past each other and take the color of the nearest nucleus |
+| Tool call | A filament whips out in 0.12 s and quivers, light runs to its tip, amber sparks burst there and nowhere else, the nucleus recoils. The call of a subagent flashes its panel first and runs down the link in 0.2 s |
 | Result | A white spark runs down the filament of that call into the nucleus in 0.42 s |
 | Message | The sender drains to a quarter of its light, recoils at launch, and the comet pushes the receiver away. It swings back, its filaments blow to the far side like hair, a torn front runs through the haze |
 | Session appears | Haze and 1,500 particles spiral in to one point within 1.0 s, the place around it goes dark for a beat, ignition at 1.2 s, filaments grow in a cascade until 2.2 s |
 | Session ends | Filaments are drawn in, the nucleus swells and collapses at 1.25 s, embers drift over a dark patch |
 | Subagent born | The membrane bulges for 0.5 s, a drop tears off on a stretching bridge of light and opens into its panel at 1.25 s |
 | Subagent finishes | The panel folds into a drop, flies back and is swallowed at 1.15 s. The membrane wobbles |
-| Starts waiting | The session freezes for 0.15 s, red spreads from the core, beats at 0.35 and 0.85 s run through the haze |
-| Wakes | Seven white cracks, red shards fly off, teal floods outward until 0.83 s |
-| Compaction | All filaments are pressed into the nucleus, it shrinks to half and turns white, trembles, and opens at 1.55 s with a wide soft front |
+| Starts waiting | The session freezes for 0.15 s, red spreads from the core, two slow swells at 0.3 and 1.55 s run through the haze, then a pulse every 2.6 s |
+| Wakes | A jagged white crack, red shards fly off, teal floods outward until 0.83 s |
+| Compaction | All filaments are pressed into the nucleus, it shrinks to half and dims as it packs, trembles, and releases them at 1.55 s |
 
 ### Cerebrum in motion
 
