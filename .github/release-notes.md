@@ -7,11 +7,13 @@ the task list, the plan. The graph settles under repulsion and link tension, the
 camera fits itself to whatever is on the canvas, and work pops in and out as it
 starts and ends.
 
-New in 1.4.0:
+New in 1.5.0:
 
-Wallpaper mode. Start it with `--wallpaper` and the canvas runs behind the
-desktop icons on the primary monitor instead of in a window. It stays off the
-taskbar and out of Alt-Tab, reattaches itself if Explorer restarts, and falls
-back to a normal window if the shell will not take it.
+A session waiting on its own background work is drawn as that, and raises no
+alert.
+
+When one session messages another, a green dot travels between the two.
+
+Wallpaper mode is removed. It becomes an app of its own.
 
 Requires Windows 11.
