@@ -740,6 +740,44 @@ Scene withOneMoreTool(Scene s)
     return s;
 }
 
+Scene burst(Scene s)
+{
+    using wet::EventKind;
+    if (s.sessions.size() < 5)
+        return s;
+    const auto key = [&s](int i) { return s.sessions[static_cast<std::size_t>(i)].key; };
+
+    constexpr std::int64_t kStart = kSceneNow - 5000;
+    s.events.clear();
+    std::erase_if(s.messages, [](const wet::Message& m) { return m.atMs > kSceneNow - wet::kEventMs; });
+
+    s.sessions[3].life          = {kStart, 0};
+    s.sessions[1].stateMs       = kStart + 150;
+    addEvent(s, EventKind::SessionAppears, kStart, 3, key(3));
+    addEvent(s, EventKind::SessionWaits, kStart + 150, 1, key(1));
+    addEvent(s, EventKind::SessionCompacts, kStart + 300, 0, key(0));
+    addMessage(s, 0, 4, 5000 + wet::kFlyMs - 450, "Three things at once");
+    addMessage(s, 4, 2, 5000 + wet::kFlyMs - 700, "And a fourth");
+    int agent = -1;
+    for (std::size_t i = 0; i < s.agents.size(); ++i)
+        if (s.agents[i].session == 4)
+            agent = static_cast<int>(i);
+    if (agent >= 0) {
+        s.agents[static_cast<std::size_t>(agent)].life.bornMs = kStart + 600;
+        addEvent(s, EventKind::AgentBorn, kStart + 600, 4, s.agents[static_cast<std::size_t>(agent)].key, agent);
+    }
+    for (int i = 0; i < 10; ++i) {
+        const int          who = i % 3 == 2 ? 4 : 0;
+        const std::int64_t at  = kStart + 40 + i * 95;
+        s.sessions[static_cast<std::size_t>(who)].calls.push_back(at);
+        addEvent(s, EventKind::CallStarts, at, who, wet::keyOf("made-up-burst-" + std::to_string(i)));
+    }
+    for (wet::Session& q : s.sessions)
+        std::sort(q.calls.begin(), q.calls.end());
+    sortEvents(s);
+    return s;
+}
+
 bool loadScene(const std::string& file, Scene& out, std::string& error)
 {
     out = {};

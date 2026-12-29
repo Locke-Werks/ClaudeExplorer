@@ -36,6 +36,7 @@ constexpr float kTilt = .30f;    // of the two columns towards the brain
 constexpr float kCard = 58;      // height of a session's name above its terminal
 constexpr float kEdge = 66;      // from the columns to the edge of the picture, pixels
 constexpr float kFloor = 58;     // from the floor to the bottom of the picture, pixels
+constexpr float kSway  = 48;     // of the camera, pixels
 constexpr float kNear = 1.09f;   // the near side of the brain is this much larger
 constexpr float kLag  = .16f;    // seconds that a spark runs along a leader line
 
@@ -335,15 +336,15 @@ bool layout(LayoutTask& task, Layout& out)
     out.scale = task.previous ? task.previous->scale : task.fitScale(area, .8f, 1.12f);
 
     const float K = out.scale, W = task.W / K, H = task.H / K, w = task.size.terminalW;
-    const float edge = kEdge * view / K, bottom = H / 2 - 46 * unit / K;
-    const float topLeft  = -H / 2 + (task.streamH() + 24 * task.ui) / K;
+    const float edge = kEdge * view / K, bottom = H / 2 - (kSway + 14) * view / K;
+    const float topLeft  = -H / 2 + (task.streamH() + 10 * task.ui + kSway * view) / K;
     // Beside the stream, when the column is narrow enough for that.
     const float inner    = W / 2 - edge - w * std::cos(kTilt);
     // The inner edge lies further back, so it is seen nearer to the middle, and the
     // camera sways.
-    const float dist     = kDist * view / K, sway = 20 * view / K;
+    const float dist     = kDist * view / K, sway = kSway * view / K;
     const float seen     = inner * dist / (dist + w * std::sin(kTilt)) - sway;
-    const float topRight = seen > W / 4 + 20 * view / K ? -H / 2 + 60 * unit / K : topLeft;
+    const float topRight = seen > W / 4 + 20 * view / K ? -H / 2 + (kSway + 14) * view / K : topLeft;
 
     const auto session = [&](std::size_t i) -> const Session& {
         return task.scene.sessions[static_cast<std::size_t>(task.sessions[i])];
@@ -804,12 +805,10 @@ void Picture::camera()
     st.vignette       = .50f;
     st.fullBackground = true;
     st.scan           = .05f;
-    // Once around a flat ellipse in 27 s.
-    st.yaw   = .032f * wave(27.3);
-    st.pitch = .014f * wave(27.3, kPi / 2);
-    st.camX  = 70 * view * wave(27.3);
-    st.camY  = 16 * view * wave(27.3, kPi / 2);
-    st.camZ  = 26 * view * wave(48.3);
+    // Once around a circle in 25 s, always equally fast, so that the picture never stands
+    // still. Without turning, or the panels at the edges would need much more room.
+    st.camX  = kSway * view * wave(25);
+    st.camY  = kSway * view * wave(25, kPi / 2);
     st.shafts      = .42f;
     st.shaftLength = .62f;
 
@@ -832,9 +831,9 @@ void Picture::camera()
     c_     = {0, y / K, 0};
     floor_ = (f_.layout.H / 2 - kFloor * unit_) / K;
 
-    // The brain turns about 30 degrees each way. The camera does not add to that.
-    yaw_   = .06f + .53f * wave(41) - st.yaw;
-    pitch_ = -.10f + .05f * wave(41.9, 1);
+    // The brain turns about 30 degrees each way, in two swings, and nods a quarter behind.
+    yaw_   = .06f + .40f * wave(41) + .14f * wave(15.7);
+    pitch_ = -.09f + .07f * wave(41, kPi / 2) + .03f * wave(15.7, kPi / 2);
     cy_ = std::cos(yaw_), sy_ = std::sin(yaw_), cp_ = std::cos(pitch_), sp_ = std::sin(pitch_);
 }
 
@@ -1384,10 +1383,12 @@ void Picture::birth(const Region& r)
     for (int k = 1; k <= 10; ++k) {
         const V3 next = rim(r, static_cast<float>(k) / 10);
         Emitter  e;
-        e.along    = true;
-        e.curve    = {last, mix(last, next, .33f), mix(last, next, .67f), next};
-        e.velocity = norm((last + next) * .5f - p) * (260 * u_);
-        e.outward  = 120 * u_;
+        e.at       = (last + next) * .5f;
+        e.spreadX  = (next - last) * .5f;
+        e.ball     = 5 * u_;
+        e.velocity = norm(e.at - p) * (260 * u_);
+        e.outward  = 70 * u_;
+        e.wander   = 30 * u_;
         e.drag     = 2.5f;
         e.count    = static_cast<int>(45 * room);
         e.life     = 1.5f;
@@ -1424,9 +1425,9 @@ void Picture::end(const Region& r)
     for (int k = 1; k <= 10; ++k) {
         const V3 next = rim(r, static_cast<float>(k) / 10);
         Emitter  e;
-        e.along    = true;
-        e.curve    = {last, mix(last, next, .33f), mix(last, next, .67f), next};
-        e.width    = 6 * u_;
+        e.at       = (last + next) * .5f;
+        e.spreadX  = (next - last) * .5f;
+        e.ball     = 6 * u_;
         e.outward  = 34 * u_;
         e.gravity  = kY * (330 * u_);
         e.target   = {c_.x, floor_, 0};

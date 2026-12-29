@@ -10,6 +10,7 @@
 //
 // Software rendering, unless --gpu is given. --bench N then draws N frames and
 // prints the time on the card. --flicker measures a series and writes no pictures.
+// --burst puts many big events into one second of a made-up scene.
 #include "scenes.h"
 
 #include "feed/feed.h"
@@ -45,7 +46,7 @@ struct Options {
     int          madeUp = -1, W = 2940, H = 1848, frames = 1, bench = 0;
     float        ui = 1;
     double       t = 0, step = 1.0 / 60;
-    bool         live = false, gpu = false, check = false, light = false, flicker = false;
+    bool         live = false, gpu = false, check = false, light = false, flicker = false, burst = false;
     double       liveSeconds = 3;
 };
 
@@ -71,6 +72,7 @@ bool parse(int argc, wchar_t** argv, Options& o)
         else if (a == L"--check") o.check = true;
         else if (a == L"--light") o.light = true;
         else if (a == L"--flicker") o.flicker = true;
+        else if (a == L"--burst") o.burst = true;
         else if (a == L"--bench")o.bench = _wtoi(next().c_str());
         else if (a == L"--frames") o.frames = _wtoi(next().c_str());
         else if (a == L"--step") o.step = _wtof(next().c_str());
@@ -299,7 +301,8 @@ int wmain(int argc, wchar_t** argv)
         else
             std::fprintf(stderr, "%s\n", error.c_str());
     } else {
-        scene = std::make_shared<const Scene>(check::madeUp(o.madeUp));
+        Scene s = check::madeUp(o.madeUp);
+        scene   = std::make_shared<const Scene>(o.burst ? check::burst(std::move(s)) : std::move(s));
     }
     if (!scene) {
         std::fprintf(stderr, "no scene\n");
@@ -330,6 +333,18 @@ int wmain(int argc, wchar_t** argv)
     Stage::Shown              shown;
     std::vector<std::uint8_t> pixels;
     std::vector<double>       gpu, cpu;
+    // What ends in this scene was there before, and only what had a place can leave it.
+    {
+        Scene before = *scene;
+        for (auto& s : before.sessions) s.life.goneMs = 0;
+        for (auto& a : before.agents) a.life.goneMs = 0;
+        for (auto& w : before.work) w.life.goneMs = 0;
+        for (auto& t : before.tasks) t.life.goneMs = 0;
+        stage.setScene(std::make_shared<const Scene>(std::move(before)));
+        stage.draw(g, renderer->beginGlyphs(), scene->madeMs + static_cast<std::int64_t>(o.t * 1000),
+                   o.t, shown);
+        stage.setScene(scene);
+    }
     const int                 n = std::max(o.bench, o.frames);
     Flicker                   flicker(o.step, o.W, o.H);
     for (int i = 0; i < n; ++i) {

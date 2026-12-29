@@ -24,6 +24,10 @@ wet::Scene quiet();
 // One more tool panel on the first session, everything else as it was.
 wet::Scene withOneMoreTool(wet::Scene s);
 
+// The same with six big events and ten calls within one second, from five seconds before
+// kSceneNow. For five sessions and more.
+wet::Scene burst(wet::Scene s);
+
 // Reads a scene in the format of the prototype's data folder. For pictures from
 // recorded scenes that stay outside the repository. False with a message.
 bool loadScene(const std::string& file, wet::Scene& out, std::string& error);
