@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-    Exercises cxhook install / status / uninstall against a scratch settings file.
+    Exercises install / status / uninstall of cxhook, or of wethook, against a
+    scratch settings file.
 
 .DESCRIPTION
     Everything runs under CX_HOOK_ROOT, which moves both the settings file and
-    the event log into a temporary directory. Nothing here can reach the real
+    the event log into a new folder under build/test-hooks. Nothing here can reach the real
     ~/.claude/settings.json, which is the whole point: a registration bug that
     eats that file is the one failure in this product that costs somebody real
     work.
@@ -14,17 +15,39 @@
     worth catching is not "did it write nine entries", it is "did it write nine
     entries and quietly drop everything around them".
 
+    scripts/test-hooks-together.ps1 checks that the two leave each other alone.
+
 .PARAMETER Exe
-    The cxhook.exe to test. Defaults to the Debug build.
+    The program to test. Defaults to the product's Debug build.
+
+.PARAMETER Product
+    Whose receiver it is. Wetware's has two more verbs for its installer, which
+    are tested as well.
+
+.PARAMETER StandIn
+    wethook_standin.exe, which plays Wetware.exe for `wethook close`. Defaults to
+    the one of the same build.
 #>
 
 [CmdletBinding()]
 param(
-    [string] $Exe = 'build/vs/bin/Debug/cxhook.exe'
+    [string] $Exe = '',
+
+    [ValidateSet('ClaudeExplorer', 'Wetware')]
+    [string] $Product = 'ClaudeExplorer',
+
+    [string] $StandIn = ''
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
+
+if ($Product -eq 'Wetware') {
+    $program = 'wethook'; $marker = '_wetware'; $title = 'Wetware'; $backup = '.wet-backup'
+} else {
+    $program = 'cxhook'; $marker = '_claudeexplorer'; $title = 'Claude Explorer'; $backup = '.cx-backup'
+}
+if (-not $Exe) { $Exe = "build/vs/bin/Debug/$program.exe" }
 
 if (-not (Test-Path $Exe)) {
     throw "$Exe not found. Build first: cmake --build --preset vs"
@@ -36,8 +59,9 @@ $expectedEvents = @(
     'Notification', 'Stop', 'SubagentStart', 'SubagentStop'
 )
 
-$root = Join-Path ([System.IO.Path]::GetTempPath()) "cxhook-test-$(Get-Random)"
-New-Item -ItemType Directory -Force -Path $root | Out-Null
+# A new one for each run, left there for a look at what a failed check saw.
+$root = Join-Path (Get-Location).Path "build\test-hooks\$program-$(Get-Date -Format yyyyMMdd-HHmmss)-$(Get-Random)"
+New-Item -ItemType Directory -Path $root | Out-Null
 $settings = Join-Path $root 'settings.json'
 
 $failures = New-Object System.Collections.Generic.List[string]
@@ -57,7 +81,7 @@ function Ours([object] $doc) {
     foreach ($ev in $doc.hooks.PSObject.Properties) {
         foreach ($group in @($ev.Value)) {
             foreach ($h in @($group.hooks)) {
-                if ($h.PSObject.Properties.Name -contains '_claudeexplorer') { $n++ }
+                if ($h.PSObject.Properties.Name -contains $marker) { $n++ }
             }
         }
     }
@@ -69,7 +93,7 @@ function Theirs([object] $doc) {
     foreach ($ev in $doc.hooks.PSObject.Properties) {
         foreach ($group in @($ev.Value)) {
             foreach ($h in @($group.hooks)) {
-                if ($h.PSObject.Properties.Name -notcontains '_claudeexplorer') { $n++ }
+                if ($h.PSObject.Properties.Name -notcontains $marker) { $n++ }
             }
         }
     }
@@ -121,7 +145,7 @@ try {
         $have = $doc.hooks.PSObject.Properties.Name
         -not ($expectedEvents | Where-Object { $_ -notin $have })
     }
-    Check 'a backup was written' { Test-Path "$settings.cx-backup" }
+    Check 'a backup was written' { Test-Path "$settings$backup" }
 
     # The bug this catches only appears when the exe sits in a path with no
     # space in it: Claude Code runs a hook through bash, where an unquoted
@@ -129,12 +153,12 @@ try {
     $cmd = $null
     foreach ($group in @($doc.hooks.PreToolUse)) {
         foreach ($h in @($group.hooks)) {
-            if ($h.PSObject.Properties.Name -contains '_claudeexplorer') { $cmd = $h.command }
+            if ($h.PSObject.Properties.Name -contains $marker) { $cmd = $h.command }
         }
     }
     Check 'the command is quoted' { $cmd -match '^".*"$' }
-    Check 'the command names cxhook.exe and nothing after it' {
-        $cmd.Trim('"').EndsWith('cxhook.exe', [StringComparison]::OrdinalIgnoreCase)
+    Check "the command names $program.exe and nothing after it" {
+        $cmd.Trim('"').EndsWith("$program.exe", [StringComparison]::OrdinalIgnoreCase)
     }
     Check 'the quoted path actually runs' {
         # Through a shell, the way Claude Code invokes it. It reads a payload on
@@ -167,7 +191,7 @@ try {
     $doc = Get-Content $settings -Raw | ConvertFrom-Json
     foreach ($group in @($doc.hooks.Stop)) {
         foreach ($h in @($group.hooks)) {
-            if ($h.PSObject.Properties.Name -contains '_claudeexplorer') { $h.timeout = 0 }
+            if ($h.PSObject.Properties.Name -contains $marker) { $h.timeout = 0 }
         }
     }
     Set-Content -Path $settings -Value ($doc | ConvertTo-Json -Depth 12) -Encoding utf8
@@ -178,7 +202,7 @@ try {
         $t = @()
         foreach ($group in @($doc.hooks.Stop)) {
             foreach ($h in @($group.hooks)) {
-                if ($h.PSObject.Properties.Name -contains '_claudeexplorer') { $t += $h.timeout }
+                if ($h.PSObject.Properties.Name -contains $marker) { $t += $h.timeout }
             }
         }
         $t.Count -eq 1 -and $t[0] -eq 5
@@ -245,7 +269,97 @@ try {
     }
 
     $out = & $Exe uninstall 2>&1 | Out-String
-    Check 'a second uninstall reports nothing to do' { $out -match 'no Claude Explorer hooks' }
+    Check 'a second uninstall reports nothing to do' { $out -match "no $title hooks" }
+
+    if ($Product -eq 'Wetware') {
+        # A name of the other product left in here would mean a shared log or an
+        # entry taken from it. As whole strings between zeros, because the path of
+        # the .pdb has the name of this repository in it.
+        $text = [System.Text.Encoding]::Latin1.GetString([System.IO.File]::ReadAllBytes($Exe))
+        $has  = { param($name) $text.Contains("`0$name`0", [StringComparison]::Ordinal) }
+        foreach ($name in '_wetware', 'wethook.exe', 'Wetware', '.wet-backup', '.wet-tmp') {
+            Check "the program holds its own name $name" { & $has $name }
+        }
+        foreach ($name in '_claudeexplorer', 'cxhook.exe', 'ClaudeExplorer', 'Claude Explorer', '.cx-backup', '.cx-tmp') {
+            Check "the program does not hold $name" { -not (& $has $name) }
+        }
+
+        # As installed: the program beside the app.
+        $folder = Join-Path $root 'Locke Werks\Wetware'
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        $hook = Join-Path $folder 'wethook.exe'
+        Copy-Item $Exe $hook
+        if (-not $StandIn) {
+            $StandIn = Join-Path (Split-Path $Exe -Parent) "..\..\tests\$(Split-Path (Split-Path $Exe -Parent) -Leaf)\wethook_standin.exe"
+        }
+        $StandIn = (Resolve-Path $StandIn).Path
+        $app     = Join-Path $folder 'Wetware.exe'
+        Copy-Item $StandIn $app
+
+        # --- autostart-off -------------------------------------------------
+        # In a private hive below CX_HOOK_ROOT, not in the user's registry.
+        Add-Type -Namespace WetwareTest -Name Hive -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern int RegLoadAppKeyW(string file, out Microsoft.Win32.SafeHandles.SafeRegistryHandle key, int access, int options, int reserved);
+'@
+        $run      = 'Software\Microsoft\Windows\CurrentVersion\Run'
+        $approved = 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+        function Use-Hive([scriptblock] $work) {
+            $handle = $null
+            $rc = [WetwareTest.Hive]::RegLoadAppKeyW((Join-Path $root 'registry.dat'), [ref] $handle, 0xF003F, 0, 0)
+            if ($rc -ne 0) { throw "RegLoadAppKeyW: $rc" }
+            $key = [Microsoft.Win32.RegistryKey]::FromHandle($handle)
+            try { & $work $key } finally { $key.Dispose() }
+        }
+        function Set-Run([string] $value) {
+            Use-Hive {
+                param($hive)
+                $k = $hive.CreateSubKey($run)
+                $k.SetValue('Wetware', $value)
+                $k.SetValue('Somebody', 'else.exe')
+                $k.Dispose()
+                $k = $hive.CreateSubKey($approved)
+                $k.SetValue('Wetware', [byte[]] (3, 0, 0, 0), 'Binary')
+                $k.Dispose()
+            }
+        }
+        function Get-Run([string] $path, [string] $name) {
+            Use-Hive { param($hive) $k = $hive.OpenSubKey($path); if ($k) { $k.GetValue($name); $k.Dispose() } }
+        }
+        $real = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+        $realBefore = Get-ItemProperty $real -ErrorAction SilentlyContinue | Out-String
+
+        & $hook autostart-off | Out-Null
+        Check 'autostart-off is content with no value' { $LASTEXITCODE -eq 0 }
+
+        foreach ($value in "`"$app`"", $app, "`"$($app.ToUpper())`" --hidden", "`"$folder\..\Wetware\Wetware.exe`"") {
+            Set-Run $value
+            & $hook autostart-off | Out-Null
+            Check "autostart-off removes: $($value.Replace($root, '...'))" {
+                $LASTEXITCODE -eq 0 -and $null -eq (Get-Run $run 'Wetware') -and $null -eq (Get-Run $approved 'Wetware')
+            }
+            Check 'and leaves the other values' { (Get-Run $run 'Somebody') -eq 'else.exe' }
+        }
+        Set-Run '"C:\elsewhere\Wetware.exe"'
+        & $hook autostart-off | Out-Null
+        Check 'autostart-off leaves the value of another copy' {
+            $LASTEXITCODE -eq 0 -and (Get-Run $run 'Wetware') -eq '"C:\elsewhere\Wetware.exe"' -and
+            $null -ne (Get-Run $approved 'Wetware')
+        }
+        Check 'the real Run key is unchanged' {
+            (Get-ItemProperty $real -ErrorAction SilentlyContinue | Out-String) -eq $realBefore
+        }
+
+        # --- close ---------------------------------------------------------
+        & $hook close | Out-Null
+        Check 'close is content when nothing runs' { $LASTEXITCODE -eq 0 }
+
+        # The stand-in starts both programs on a desktop that is never shown.
+        $p = Start-Process $StandIn -ArgumentList '--close', "`"$folder`"" -PassThru -Wait
+        Check "close ends the app (stand-in said $($p.ExitCode))" { $p.ExitCode -eq 0 }
+        $p = Start-Process $StandIn -ArgumentList '--close-deaf', "`"$folder`"" -PassThru -Wait
+        Check "close ends an app that does not answer (stand-in said $($p.ExitCode))" { $p.ExitCode -eq 0 }
+    }
 
     Write-Host ''
     if ($failures.Count -gt 0) {
@@ -255,5 +369,4 @@ try {
 }
 finally {
     Remove-Item Env:\CX_HOOK_ROOT -ErrorAction SilentlyContinue
-    Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -1,6 +1,7 @@
 #include "hook.h"
 
 #include "json.h"
+#include "product.h"
 #include "strutil.h"
 #include "tool_summary.h"
 
@@ -68,7 +69,7 @@ std::string errorText(DWORD code)
 
 int fail(const std::string& msg)
 {
-    std::fprintf(stderr, "claudeexplorer: %s\n", msg.c_str());
+    std::fprintf(stderr, "%s: %s\n", kProduct.prefix, msg.c_str());
     return kError;
 }
 
@@ -77,15 +78,17 @@ int fail(const std::string& msg)
 // needs to know the damage was not compounded.
 int refuse(const std::string& msg)
 {
-    std::fprintf(stderr, "claudeexplorer: %s\n", msg.c_str());
-    std::fprintf(stderr, "claudeexplorer: the file was not changed\n");
+    std::fprintf(stderr, "%s: %s\n", kProduct.prefix, msg.c_str());
+    std::fprintf(stderr, "%s: the file was not changed\n", kProduct.prefix);
     return kError;
 }
 
 int failUsage()
 {
-    std::fprintf(stderr, "claudeexplorer: usage: cxhook [install|uninstall|status]\n");
-    std::fprintf(stderr, "claudeexplorer: with no argument it reads a hook payload on stdin\n");
+    std::fprintf(stderr, "%s: usage: %s [%s]\n", kProduct.prefix, kProduct.program,
+                 kProduct.verbs);
+    std::fprintf(stderr, "%s: with no argument it reads a hook payload on stdin\n",
+                 kProduct.prefix);
     return kUsage;
 }
 
@@ -102,9 +105,10 @@ fs::path knownFolder(REFKNOWNFOLDERID id)
     return out;
 }
 
-// The value of kTestRootVar, empty when it is unset or empty. See hook.h: the
-// only reason this exists is that every other way of exercising install and
-// uninstall writes to the real ~/.claude/settings.json.
+} // namespace
+
+// See hook.h: the only reason this exists is that every other way of exercising
+// install and uninstall writes to the real ~/.claude/settings.json.
 fs::path testRoot()
 {
     const DWORD n = GetEnvironmentVariableW(kTestRootVar, nullptr, 0);
@@ -126,6 +130,8 @@ fs::path selfPath()
         return {};
     return fs::path(std::wstring(buf, n));
 }
+
+namespace {
 
 // ------------------------------------------------------------- the receiver
 
@@ -590,7 +596,7 @@ constexpr std::int64_t kTimeoutSeconds = 5;
 // uninstall matches on. Claude Code ignores keys it does not know, which makes
 // this surer than matching the command text: the path moves when the product does, and
 // somebody else's hook is entitled to run cxhook for reasons of its own.
-constexpr const char* kMarkerKey = "_claudeexplorer";
+constexpr const char* kMarkerKey = kProduct.marker;
 
 fs::path settingsPath()
 {
@@ -684,7 +690,8 @@ json::Value* ensureMember(json::Value& parent, const char* key, json::Value::Typ
     return v->type == want ? v : nullptr;
 }
 
-// True when a command line is some cxhook.exe's receiver.
+// True when a command line is the receiver of some copy of this product, and
+// never the one of the other product.
 //
 // The second signal, for an entry whose tag is gone. A person adjusting the
 // timeout by hand, a format-on-save, or a merge can drop the key, and matching
@@ -715,7 +722,7 @@ bool commandRunsOurHook(std::string_view command)
     // takes no arguments, so anything trailing is somebody running cxhook for a
     // reason of their own, and uninstall has no business removing it.
     const fs::path exe(widen(c));
-    return iequals(narrow(exe.filename().wstring()), "cxhook.exe");
+    return iequals(narrow(exe.filename().wstring()), kProduct.file);
 }
 
 // How an entry was recognised, because the two are not equally certain and
@@ -1053,14 +1060,16 @@ bool stillAsRead(const SettingsFile& s, std::string* error)
         if (!present)
             return true;
         *error = s.path.string()
-                 + " was created while cxhook was working; nothing was written, run the"
+                 + " was created while " + kProduct.program
+                 + " was working; nothing was written, run the"
                    " command again";
         return false;
     }
 
     if (!present) {
         *error = s.path.string()
-                 + " was removed while cxhook was working; nothing was written, run the"
+                 + " was removed while " + kProduct.program
+                 + " was working; nothing was written, run the"
                    " command again";
         return false;
     }
@@ -1078,7 +1087,8 @@ bool stillAsRead(const SettingsFile& s, std::string* error)
 
     if (size != s.size || stamp != s.writeTime) {
         *error = s.path.string()
-                 + " changed while cxhook was working on it; nothing was written, run the"
+                 + " changed while " + kProduct.program
+                 + " was working on it; nothing was written, run the"
                    " command again";
         return false;
     }
@@ -1122,7 +1132,7 @@ bool writeSettings(const SettingsFile& s, std::string* error)
 
     if (s.existed) {
         fs::path backup = s.path;
-        backup += L".cx-backup";
+        backup += kProduct.backupSuffix;
 
         std::error_code ec;
         fs::copy_file(s.path, backup, fs::copy_options::overwrite_existing, ec);
@@ -1151,7 +1161,7 @@ bool writeSettings(const SettingsFile& s, std::string* error)
     // Write a sibling and rename over the target, the way Config::save does, so
     // an interrupted write cannot leave a truncated settings.json behind.
     fs::path tmp = s.path;
-    tmp += L".cx-tmp";
+    tmp += kProduct.tempSuffix;
     if (!writeThrough(tmp, body, error))
         return false;
 
@@ -1193,8 +1203,14 @@ std::vector<std::string> allEvents()
 std::string ambiguous(const SettingsFile& s)
 {
     return s.path.string() + ": \"" + s.duplicateKey
-           + "\" appears twice; Claude Code reads the last one and cxhook reads the first,"
+           + "\" appears twice; Claude Code reads the last one and " + kProduct.program
+           + " reads the first,"
              " so remove one of them by hand first";
+}
+
+void printBackup(const SettingsFile& s)
+{
+    std::printf("  %-10s %s%s\n", "backup", s.path.string().c_str(), kProduct.backupSuffix);
 }
 
 int install()
@@ -1268,7 +1284,7 @@ int install()
     std::printf("  %-10s %s\n", replaced > 0 ? "repointed" : "registered", command.c_str());
     std::printf("  %-10s %s\n", "events", joined(allEvents()).c_str());
     if (s.existed)
-        std::printf("  %-10s %s.cx-backup\n", "backup", s.path.string().c_str());
+        printBackup(s);
     return kOk;
 }
 
@@ -1288,7 +1304,7 @@ int uninstall()
     // Nothing to do means nothing written. Rewriting a file to produce the
     // bytes it already holds is a risk taken for no reason.
     if (removed == 0) {
-        std::printf("  no Claude Explorer hooks registered\n");
+        std::printf("  no %s hooks registered\n", kProduct.title);
         return kOk;
     }
 
@@ -1296,7 +1312,7 @@ int uninstall()
         return fail(err);
 
     std::printf("  removed %d hook%s\n", removed, removed == 1 ? "" : "s");
-    std::printf("  %-10s %s.cx-backup\n", "backup", s.path.string().c_str());
+    printBackup(s);
     return kOk;
 }
 
@@ -1317,12 +1333,13 @@ int status()
     if (!s.duplicateKey.empty()) {
         std::printf("  %-10s \"%s\" appears twice; Claude Code reads the last one and\n",
                     "ambiguous", s.duplicateKey.c_str());
-        std::printf("  %-10s cxhook reads the first, so install and uninstall will not touch it\n", "");
+        std::printf("  %-10s %s reads the first, so install and uninstall will not touch it\n",
+                    "", kProduct.program);
     }
 
     if (r.events.empty()) {
         std::printf("  not installed\n\n");
-        std::printf("  run `cxhook install` to register the hooks\n");
+        std::printf("  run `%s install` to register the hooks\n", kProduct.program);
         return kOk;
     }
 
@@ -1360,7 +1377,7 @@ int status()
     }
 
     if (!current || !missing.empty() || r.untagged > 0)
-        std::printf("\n  run `cxhook install` to bring it up to date\n");
+        std::printf("\n  run `%s install` to bring it up to date\n", kProduct.program);
 
     return kOk;
 }
@@ -1391,7 +1408,7 @@ fs::path eventLogPath()
     const fs::path local = knownFolder(FOLDERID_LocalAppData);
     if (local.empty())
         return {};
-    return local / "ClaudeExplorer" / "agents" / "events.jsonl";
+    return local / kProduct.logFolder / "agents" / "events.jsonl";
 }
 
 } // namespace cx::hook

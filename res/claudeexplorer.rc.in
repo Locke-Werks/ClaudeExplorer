@@ -1,6 +1,7 @@
 // Generated from res/claudeexplorer.rc.in by configure_file. Edit the .in file.
-// Configured twice, once per binary: the version fields all derive from
-// cmake/Version.cmake, and the three name fields are set per target.
+// Configured once per binary: the version fields all derive from
+// cmake/Version.cmake, or WetwareVersion.cmake for Wetware's, and the three name
+// fields are set per target.
 #include <windows.h>
 
 #define IDI_APPICON 1

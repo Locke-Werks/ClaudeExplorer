@@ -26,6 +26,8 @@
 //     the session, so a lost event costs detail, never the node.
 //
 // The management subcommands are not on that path and report failure normally.
+//
+// wethook.exe is the same program for Wetware. product.h holds what differs.
 namespace cx::hook {
 
 // The record appended to events.jsonl, one compact JSON object per line:
@@ -105,10 +107,19 @@ int run(const std::vector<std::string>& args);
 // Honoured by the receiver and by the management subcommands alike, so an
 // install and the events it later produces land in the same scratch tree. Unset
 // or empty means the real locations, which is every ordinary run.
+//
+// The layout below it is the same for both products, so receivers of both that
+// share a root share a log. A test that wants the logs apart gives each its own.
 constexpr const wchar_t* kTestRootVar = L"CX_HOOK_ROOT";
 
-// %LOCALAPPDATA%\ClaudeExplorer\agents\events.jsonl. Empty when LocalAppData
-// cannot be resolved.
+// The value of that variable, empty when it is unset or empty.
+fs::path testRoot();
+
+// The running program. Empty when Windows does not say.
+fs::path selfPath();
+
+// %LOCALAPPDATA%\<Product::logFolder>\agents\events.jsonl. Empty when
+// LocalAppData cannot be resolved.
 fs::path eventLogPath();
 
 // Hooks fire per tool call across every session at once, so the log is capped.

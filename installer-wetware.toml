@@ -1,0 +1,138 @@
+# Forge installer configuration of Wetware. Claude Explorer's is installer.toml,
+# and the two install, update and uninstall without each other.
+# Schema: Locke-Werks/Forge docs/config-schema.md
+#
+# Paths are single-quoted TOML literal strings. In a basic string '\b' in
+# {InstallDir}\bin is a backspace, and the failure lands somewhere else.
+
+[product]
+name        = "Wetware"
+version     = "1.0.0"
+publisher   = "Locke Werks"
+description = "A live wallpaper of your Claude Code sessions at work"
+copyright   = "Copyright (C) 2026 Locke Werks"
+url         = "https://github.com/Locke-Werks/ClaudeExplorer"
+icon        = "assets/wetware.ico"
+
+# Stable across versions. Keys the upgrade path, so it must never change.
+upgrade_code = "a10b4a07-1ee9-47ed-8fcb-479dc2f9451b"
+
+# No version component, or taskbar pins and toasts break on upgrade.
+aumid = "LockeWerks.Wetware"
+
+[install]
+scope     = "machine"
+dir       = '{ProgramFiles}\Locke Werks\Wetware'
+elevation = "required"
+
+[ui]
+license_text = """
+Wetware
+
+Copyright (C) 2026 Locke Werks
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+this program. If not, see https://www.gnu.org/licenses/.
+
+The Chakra Petch typeface is bundled under the SIL Open Font License 1.1.
+
+Source: https://github.com/Locke-Werks/ClaudeExplorer
+"""
+
+[[preflight]]
+type = "os_build"
+min  = 22000
+fail = "Wetware needs Windows 11 or newer."
+
+# There is no process_not_running here on purpose. Forge does not close anything
+# for it, it refuses to install, and it does so before any hook runs. Wetware
+# runs all day, so every update would be refused. The pre_install hook below
+# closes it instead. A receiver that happens to run is no problem: Forge moves
+# the old file aside, which Windows allows while it runs.
+
+[[preflight]]
+type  = "free_disk_space"
+bytes = 20971520                      # 20 MB, twice what an update needs
+fail  = "Not enough free space on the install volume."
+
+[[options]]
+id      = "start_menu"
+label   = "Add a Start Menu shortcut"
+detail  = "Wetware under Locke Werks."
+default = true
+
+[[options]]
+id      = "claude_hooks"
+label   = "Register the Claude Code hooks"
+detail  = "Writes to settings.json in your user profile, so the wallpaper can show each tool call and message. Without them it shows sessions and terminals only. Runs as you, not as the administrator."
+default = true
+
+[[actions]]
+type   = "shortcut"
+target = '{InstallDir}\Wetware.exe'
+name   = "Wetware"
+when   = "start_menu"
+
+[[actions]]
+type = "arp"
+
+# ---------------------------------------------------------------- the hooks
+#
+# installer.toml says why a hook runs a payload member, and why these need
+# `as = "user"`: settings.json, the Run key and the running app all belong to the
+# person and not to the administrator who confirmed the prompt.
+#
+# None is `vital`. Each one that fails leaves a working product.
+
+# Before the files under a running Wetware are replaced. The restart manager asks
+# it to end. wethook.exe is alone in the folder at this moment, which is why it
+# is linked without the runtime DLLs. Forge has no way to start the app again.
+[[hooks.pre_install]]
+id     = "close"
+run    = "payload:wethook.exe"
+args   = ["close"]
+as     = "user"
+sha256 = "auto"
+
+[[hooks.post_install]]
+id     = "claude_hooks"
+run    = "payload:wethook.exe"
+args   = ["install"]
+as     = "user"
+when   = "claude_hooks"
+sha256 = "auto"
+
+[[hooks.pre_uninstall]]
+id     = "close"
+run    = "payload:wethook.exe"
+args   = ["close"]
+as     = "user"
+sha256 = "auto"
+
+# Not gated on the option, unlike Claude Explorer's: the settings window can
+# register the hooks later, when the answer here was no. With nothing registered
+# this writes nothing.
+[[hooks.pre_uninstall]]
+id     = "claude_hooks"
+run    = "payload:wethook.exe"
+args   = ["uninstall"]
+as     = "user"
+sha256 = "auto"
+
+# "Start with Windows" is a value in the user's Run key that the app writes, so
+# the installer has no record of it to undo.
+[[hooks.pre_uninstall]]
+id     = "autostart"
+run    = "payload:wethook.exe"
+args   = ["autostart-off"]
+as     = "user"
+sha256 = "auto"
