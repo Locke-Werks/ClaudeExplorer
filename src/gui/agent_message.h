@@ -9,7 +9,7 @@
 namespace cx::gui {
 
 struct AgentMessage {
-    std::string  id;     // the same message always has the same one
+    std::string  id;     // the tool_use_id of the SendMessage call, always the same
     std::string  from;   // session ids, as on the cards
     std::string  to;
     std::int64_t atMs = 0;

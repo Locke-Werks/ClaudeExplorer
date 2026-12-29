@@ -28,4 +28,5 @@ endfunction()
 
 cx_add_test(test_board)
 cx_add_test(test_messages)
+cx_add_test(test_sessions)
 cx_add_test(test_canvas)

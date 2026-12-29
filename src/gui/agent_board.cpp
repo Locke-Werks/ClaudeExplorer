@@ -3,11 +3,9 @@
 #include "claude_files.h"
 #include "json.h"
 #include "strutil.h"
-#include "tool_summary.h"
+#include "transcript_text.h"
 
 #include <chrono>
-
-#include <windows.h>
 
 #include <algorithm>
 #include <charconv>
@@ -135,202 +133,6 @@ SubAgent readAgentMeta(const fs::path& file, std::string id, std::string runId)
     return a;
 }
 
-// The first non-empty line of a block, trimmed.
-std::string firstLine(std::string_view text)
-{
-    while (!text.empty()) {
-        const std::size_t nl   = text.find('\n');
-        const std::string_view line = cx::trim(text.substr(0, nl));
-        if (!line.empty())
-            return std::string(line);
-        if (nl == std::string_view::npos)
-            break;
-        text.remove_prefix(nl + 1);
-    }
-    return {};
-}
-
-std::string cutTo(std::string s, std::size_t max)
-{
-    if (s.size() <= max)
-        return s;
-    s.resize(max);
-    while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0) == 0x80)
-        s.pop_back();
-    if (!s.empty())
-        s.pop_back();
-    return s + "...";
-}
-
-// The text of a tool_result's content, which is either a string or an array of
-// typed blocks.
-std::string resultText(const json::Value* content)
-{
-    if (!content)
-        return {};
-    if (content->type == json::Value::Type::String)
-        return content->string;
-    if (content->type != json::Value::Type::Array)
-        return {};
-    for (const json::Value& block : content->array) {
-        if (block.type != json::Value::Type::Object)
-            continue;
-        if (anyString(&block, "type") == "text")
-            return anyString(&block, "text");
-    }
-    return {};
-}
-
-// A transcript is append-only JSONL and only the end is wanted, but a single
-// line can be enormous: a Read of a screenshot stores the image base64 inline,
-// measured at several hundred KB per line on CLI 2.1.330. A small window then
-// lands wholly inside one such line and yields nothing, which is what the first
-// version of this did. So the window is wide, and any line past kMaxParsedLine
-// is not parsed at all: its size alone says it is a payload, not prose.
-constexpr std::int64_t kMaxTranscriptTail = 1024 * 1024;
-constexpr std::size_t  kMaxParsedLine     = 64 * 1024;
-
-std::vector<OutputLine> parseTranscriptTail(const fs::path& file);
-
-// Keyed by path, holding the size and write time the rows were read at. A
-// transcript that has not changed since the last refresh is not read again.
-struct TranscriptCache {
-    std::int64_t            size    = -1;
-    std::int64_t            written = 0;
-    std::vector<OutputLine> rows;
-};
-
-// The last kTermLines rows a subagent's transcript would show in a terminal.
-std::vector<OutputLine> readTranscriptTail(const fs::path& file)
-{
-    static std::unordered_map<std::string, TranscriptCache> cache;
-    if (cache.size() > 512)
-        cache.clear();
-
-    std::error_code    ec;
-    const std::int64_t size    = static_cast<std::int64_t>(fs::file_size(file, ec));
-    const std::int64_t written = fileWriteTimeMs(file);
-    if (ec)
-        return {};
-
-    TranscriptCache& slot = cache[file.string()];
-    if (slot.size == size && slot.written == written)
-        return slot.rows;
-
-    slot.size    = size;
-    slot.written = written;
-    slot.rows    = parseTranscriptTail(file);
-    return slot.rows;
-}
-
-std::vector<OutputLine> parseWindow(const fs::path& file, std::int64_t window);
-
-// Start small and widen only when the tail is one huge line. Nearly always the
-// last 64KB holds a full pane, and parsing a megabyte per busy agent per
-// rebuild was half the program's CPU.
-std::vector<OutputLine> parseTranscriptTail(const fs::path& file)
-{
-    std::vector<OutputLine> rows;
-    for (std::int64_t window = 64 * 1024; window <= kMaxTranscriptTail; window *= 4) {
-        rows = parseWindow(file, window);
-        if (rows.size() >= kTermLines)
-            break;
-    }
-    return rows;
-}
-
-std::vector<OutputLine> parseWindow(const fs::path& file, std::int64_t window)
-{
-    std::vector<OutputLine> rows;
-    const std::string text = readShared(file, window);
-    if (text.empty())
-        return rows;
-
-    std::string_view rest = text;
-    // The window starts mid-line unless it starts at the file's beginning, and
-    // a half line does not parse. Drop it.
-    if (static_cast<std::int64_t>(text.size()) >= window) {
-        const std::size_t nl = rest.find('\n');
-        rest = nl == std::string_view::npos ? std::string_view() : rest.substr(nl + 1);
-    }
-
-    const auto push = [&rows](std::string s, OutputLine::Tone tone) {
-        if (s.empty())
-            return;
-        rows.push_back({cutTo(std::move(s), kTermChars), tone});
-    };
-
-    while (!rest.empty()) {
-        const std::size_t nl   = rest.find('\n');
-        const std::string_view line = rest.substr(0, nl);
-        rest = nl == std::string_view::npos ? std::string_view() : rest.substr(nl + 1);
-        if (line.empty())
-            continue;
-
-        if (line.size() > kMaxParsedLine) {
-            // Only a user turn carries a tool result this size.
-            if (line.find("\"tool_result\"") != std::string_view::npos)
-                push("  [large result]", OutputLine::Tone::Quiet);
-            continue;
-        }
-
-        json::Value doc;
-        std::string error;
-        if (!json::parse(line, &doc, &error) || doc.type != json::Value::Type::Object)
-            continue;
-
-        const std::string type = anyString(&doc, "type");
-        if (type != "assistant" && type != "user")
-            continue;
-        const json::Value* msg = doc.find("message");
-        const json::Value* content = msg ? msg->find("content") : nullptr;
-        if (!content)
-            continue;
-
-        // A user turn whose content is a bare string is the prompt it was given.
-        if (content->type == json::Value::Type::String) {
-            if (type == "user")
-                push(firstLine(content->string), OutputLine::Tone::Quiet);
-            continue;
-        }
-        if (content->type != json::Value::Type::Array)
-            continue;
-
-        for (const json::Value& block : content->array) {
-            if (block.type != json::Value::Type::Object)
-                continue;
-            const std::string kind = anyString(&block, "type");
-            if (kind == "text") {
-                // Each line of what it said, since a paragraph is what a
-                // terminal would scroll.
-                std::string_view body = block.find("text") ? std::string_view(block.find("text")->string)
-                                                           : std::string_view();
-                while (!body.empty()) {
-                    const std::size_t at = body.find('\n');
-                    const std::string_view l = cx::trim(body.substr(0, at));
-                    if (!l.empty())
-                        push(std::string(l), OutputLine::Tone::Plain);
-                    if (at == std::string_view::npos)
-                        break;
-                    body.remove_prefix(at + 1);
-                }
-            } else if (kind == "tool_use") {
-                push("> " + claude::toolSummary(anyString(&block, "name"), block.find("input")),
-                     OutputLine::Tone::Command);
-            } else if (kind == "tool_result") {
-                push("  " + firstLine(resultText(block.find("content"))), OutputLine::Tone::Quiet);
-            }
-        }
-        // Bounded as it goes, so a long window never holds more than it shows.
-        if (rows.size() > kTermLines * 4)
-            rows.erase(rows.begin(), rows.end() - static_cast<std::ptrdiff_t>(kTermLines));
-    }
-
-    if (rows.size() > kTermLines)
-        rows.erase(rows.begin(), rows.end() - static_cast<std::ptrdiff_t>(kTermLines));
-    return rows;
-}
-
 // A transcript quiet for longer than this belongs to an agent that is done or
 // stuck; either way it is not worth a read per refresh.
 constexpr std::int64_t kTranscriptQuietMs = 15 * 60 * 1000;
@@ -428,27 +230,10 @@ std::vector<SubAgent> readJournal(const fs::path& file, const std::string& runId
 // fold has any business looking in it.
 fs::path sessionDataRoot()
 {
-    const fs::path profile = cf::userProfile();
-    if (profile.empty())
+    const fs::path home = cf::claudeHome();
+    if (home.empty())
         return {};
-    return profile / ".claude" / "projects";
-}
-
-// --------------------------------------------------------------- test seam
-
-// CX_HOOK_ROOT, when it is set. Mirrors src/hook/hook.cpp, which is the other
-// half of the pair; see eventLogPath below.
-fs::path testRoot()
-{
-    const DWORD n = GetEnvironmentVariableW(L"CX_HOOK_ROOT", nullptr, 0);
-    if (n == 0)
-        return {};
-    std::wstring buf(n, L'\0');
-    const DWORD  got = GetEnvironmentVariableW(L"CX_HOOK_ROOT", buf.data(), n);
-    if (got == 0 || got >= n)
-        return {};
-    buf.resize(got);
-    return fs::path(buf);
+    return home / "projects";
 }
 
 // --------------------------------------------------------------- path names
@@ -1321,6 +1106,25 @@ std::vector<AgentEvent> readEvents(const fs::path& eventLog, std::int64_t sinceM
     return out;
 }
 
+LoggedCall loggedCall(const AgentEvent& e)
+{
+    return {e.tsMs, e.tool, e.text.empty() ? e.detail : e.text, e.toolUseId, e.sessionId, e.agentId};
+}
+
+std::vector<LoggedCall> callsSince(const std::vector<AgentEvent>& events, std::int64_t sinceMs)
+{
+    std::vector<LoggedCall> out;
+    for (const AgentEvent& e : events) {
+        if (e.event == "PreToolUse" && e.tsMs > sinceMs)
+            out.push_back(loggedCall(e));
+    }
+    // Hooks of several sessions append at once, so the log can be a little out
+    // of order.
+    std::stable_sort(out.begin(), out.end(),
+                     [](const LoggedCall& a, const LoggedCall& b) { return a.tsMs < b.tsMs; });
+    return out;
+}
+
 std::vector<LoggedCall> takeNewCalls(const std::vector<AgentEvent>& events, std::int64_t& markMs,
                                      std::set<std::string>& atMark)
 {
@@ -1343,7 +1147,7 @@ std::vector<LoggedCall> takeNewCalls(const std::vector<AgentEvent>& events, std:
             atMark.clear();
         }
         atMark.insert(std::move(key));
-        out.push_back({e.tsMs, e.tool, e.text.empty() ? e.detail : e.text});
+        out.push_back(loggedCall(e));
     }
     return out;
 }
@@ -1452,7 +1256,7 @@ SessionFiles SessionFileReader::read(const std::string& sessionId, const fs::pat
             transcript.replace_filename("agent-" + id + ".jsonl");
             const std::int64_t written = fileWriteTimeMs(transcript);
             if (written > 0 && nowMs - written < kTranscriptQuietMs) {
-                out.agents.back().recent = readTranscriptTail(transcript);
+                out.agents.back().recent = transcriptTail(transcript, kTermLines);
                 out.agents.back().lastActivityMs =
                     std::max(out.agents.back().lastActivityMs, written);
             }
@@ -1703,26 +1507,31 @@ AgentList buildBoard(const std::vector<RegistryEntry>&  registry,
 
 fs::path eventLogPath()
 {
+    return eventLogPath(L"ClaudeExplorer");
+}
+
+fs::path eventLogPath(const std::wstring& appFolder)
+{
     // CX_HOOK_ROOT moves the log, and the reader has to follow it there.
     //
     // The hook honours the same variable, and a seam only one half of a pair
     // knows about is not a seam: a test would redirect the writer, watch the
     // viewer go on reading the real log, and conclude the hook was broken.
-    if (const fs::path root = testRoot(); !root.empty())
+    if (const fs::path root = cf::testFolder(L"CX_HOOK_ROOT"); !root.empty())
         return root / "agents" / "events.jsonl";
 
     const fs::path local = cf::localAppData();
     if (local.empty())
         return {};
-    return local / "ClaudeExplorer" / "agents" / "events.jsonl";
+    return local / appFolder / "agents" / "events.jsonl";
 }
 
 fs::path sessionRegistryDir()
 {
-    const fs::path profile = cf::userProfile();
-    if (profile.empty())
+    const fs::path home = cf::claudeHome();
+    if (home.empty())
         return {};
-    return profile / ".claude" / "sessions";
+    return home / "sessions";
 }
 
 } // namespace cx::gui

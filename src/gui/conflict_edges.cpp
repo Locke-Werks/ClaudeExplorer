@@ -2,6 +2,8 @@
 
 #include "strutil.h"
 
+#include <windows.h>
+
 #include <algorithm>
 #include <system_error>
 #include <unordered_map>
@@ -63,13 +65,59 @@ std::string repoRootOf(const std::string& fileKey)
     return root;
 }
 
+// The last folder of a normalized path as the disk spells it, since the path is
+// all in lower case. As it is when the disk does not know it.
+std::string folderName(const std::string& dir)
+{
+    static std::unordered_map<std::string, std::string> cache;
+    if (const auto it = cache.find(dir); it != cache.end())
+        return it->second;
+
+    const std::size_t slash = dir.find_last_of('/');
+    std::string       name  = slash == std::string::npos ? dir : dir.substr(slash + 1);
+    // Not for a drive: "c:" is whatever folder is current there.
+    if (slash != std::string::npos) {
+        WIN32_FIND_DATAW found{};
+        const HANDLE     h = FindFirstFileW(widen(dir).c_str(), &found);
+        if (h != INVALID_HANDLE_VALUE) {
+            FindClose(h);
+            name = narrow(found.cFileName);
+        }
+    }
+    return cache.emplace(dir, std::move(name)).first->second;
+}
+
+// A tree a session wrote in, and when it last did.
+struct Root {
+    std::string  dir;
+    std::int64_t tsMs = 0;
+};
+
 struct Recent {
     std::string sessionId;
     std::string cwd;
     // Only writes inside the window; everything here is about now.
     std::vector<const FileWrite*> writes;
-    std::vector<std::string>      roots;
+    std::vector<Root>             roots;
 };
+
+// The tree both wrote in, the one written in last when there are several.
+// Empty when there is none.
+std::string sharedRoot(const Recent& x, const Recent& y)
+{
+    std::string  dir;
+    std::int64_t newest = 0;
+    for (const Root& rx : x.roots) {
+        for (const Root& ry : y.roots) {
+            const std::int64_t at = std::max(rx.tsMs, ry.tsMs);
+            if (rx.dir == ry.dir && (dir.empty() || at > newest)) {
+                dir    = rx.dir;
+                newest = at;
+            }
+        }
+    }
+    return dir;
+}
 
 } // namespace
 
@@ -97,8 +145,14 @@ std::vector<ConflictEdge> findConflicts(const AgentList& board, std::int64_t now
             std::string root = repoRootOf(w.key);
             if (root.empty() && !r.cwd.empty() && w.key.starts_with(r.cwd + '/'))
                 root = r.cwd;
-            if (!root.empty() && std::find(r.roots.begin(), r.roots.end(), root) == r.roots.end())
-                r.roots.push_back(std::move(root));
+            if (root.empty())
+                continue;
+            const auto known = std::find_if(r.roots.begin(), r.roots.end(),
+                                            [&](const Root& k) { return k.dir == root; });
+            if (known == r.roots.end())
+                r.roots.push_back({std::move(root), w.tsMs});
+            else
+                known->tsMs = std::max(known->tsMs, w.tsMs);
         }
         if (!r.writes.empty())
             live.push_back(std::move(r));
@@ -133,11 +187,9 @@ std::vector<ConflictEdge> findConflicts(const AgentList& board, std::int64_t now
                 continue;
             }
 
-            const bool sameTree = std::any_of(x.roots.begin(), x.roots.end(), [&](const std::string& r) {
-                return std::find(y.roots.begin(), y.roots.end(), r) != y.roots.end();
-            });
-            if (sameTree) {
+            if (const std::string root = sharedRoot(x, y); !root.empty()) {
                 e.kind = ConflictKind::SharedTree;
+                e.tree = folderName(root);
                 out.push_back(std::move(e));
             }
         }

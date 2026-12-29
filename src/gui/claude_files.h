@@ -28,6 +28,10 @@ inline constexpr std::int64_t kFileTimeUnixEpoch = 116444736000000000LL;
 fs::path userProfile();
 fs::path localAppData();
 
+// A folder that a test names in an environment variable, empty when it is not
+// set. CX_HOOK_ROOT moves the hook log, CX_CLAUDE_HOME what claudeHome returns.
+fs::path testFolder(const wchar_t* variable);
+
 // %USERPROFILE%\.claude. Empty when the profile cannot be resolved. Every
 // Claude Code state directory this program reads hangs off it.
 fs::path claudeHome();

@@ -379,7 +379,7 @@ std::vector<LoggedCall> ReplayTimeline::callsBetween(std::int64_t from, std::int
                                [](std::int64_t v, const AgentEvent& e) { return v < e.tsMs; });
     for (; it != events_.end() && it->tsMs <= to; ++it) {
         if (it->event == "PreToolUse")
-            out.push_back({it->tsMs, it->tool, it->text.empty() ? it->detail : it->text});
+            out.push_back(loggedCall(*it));
     }
     return out;
 }

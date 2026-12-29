@@ -37,8 +37,24 @@ fs::path localAppData()
     return knownFolder(FOLDERID_LocalAppData);
 }
 
+fs::path testFolder(const wchar_t* variable)
+{
+    const DWORD n = GetEnvironmentVariableW(variable, nullptr, 0);
+    if (n == 0)
+        return {};
+    std::wstring buf(n, L'\0');
+    const DWORD  got = GetEnvironmentVariableW(variable, buf.data(), n);
+    if (got == 0 || got >= n)
+        return {};
+    buf.resize(got);
+    return fs::path(buf);
+}
+
 fs::path claudeHome()
 {
+    if (const fs::path test = testFolder(L"CX_CLAUDE_HOME"); !test.empty())
+        return test;
+
     const fs::path profile = userProfile();
     return profile.empty() ? fs::path() : profile / ".claude";
 }

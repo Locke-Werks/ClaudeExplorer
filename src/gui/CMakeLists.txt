@@ -1,18 +1,30 @@
-cx_configure_rc(CX_GUI_RC "ClaudeExplorer" "ClaudeExplorer.exe" "Claude Explorer")
-
 # What reads the sessions and folds them into a board. No widgets and no Qt, so
-# anything else that wants to show them can link it.
+# anything else that wants to show them can link it. Wetware does.
 add_library(cx_sessions STATIC
     agent_board.cpp
+    board_watch.cpp
     claude_state.cpp
     claude_files.cpp
+    conflict_edges.cpp
     message_finder.cpp
     replay_timeline.cpp
+    transcript_text.cpp
     transcript_usage.cpp
 )
 
 target_include_directories(cx_sessions PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(cx_sessions PUBLIC cx_core)
+
+cx_apply_warnings(cx_sessions)
+if(CX_HARDENING)
+    cx_apply_hardening(cx_sessions)
+endif()
+
+if(NOT CX_BUILD_GUI)
+    return()
+endif()
+
+cx_configure_rc(CX_GUI_RC "ClaudeExplorer" "ClaudeExplorer.exe" "Claude Explorer")
 
 # Everything else but main and the resources, apart from the executable so that
 # the tests can link it.
@@ -23,7 +35,6 @@ add_library(cx_view STATIC
     node_effects.cpp
     attention_watch.cpp
     node_graph.cpp
-    conflict_edges.cpp
     replay_controller.cpp
     replay_hud.cpp
     theme_qt.cpp
@@ -46,7 +57,7 @@ qt_add_executable(ClaudeExplorer WIN32
 
 target_link_libraries(ClaudeExplorer PRIVATE cx_view)
 
-foreach(_target cx_sessions cx_view ClaudeExplorer)
+foreach(_target cx_view ClaudeExplorer)
     cx_apply_warnings(${_target})
 
     if(CX_HARDENING)

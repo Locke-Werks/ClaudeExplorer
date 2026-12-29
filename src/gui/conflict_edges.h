@@ -33,6 +33,10 @@ struct ConflictEdge {
     std::string name;
     int         more = 0;
 
+    // SharedTree only: the folder name of the repository both write in, as the
+    // disk spells it. The one written in last, when they share several.
+    std::string tree;
+
     std::string key() const { return a + '\x1f' + b; }
 };
 
@@ -40,7 +44,8 @@ struct ConflictEdge {
 // window ending at `nowMs`. A pair is reported once, at its worse severity.
 //
 // Touches the disk to find repository roots, cached per directory for the life
-// of the process, so call it on a board refresh rather than per frame.
+// of the process, so call it on a board refresh rather than per frame, and
+// always from the same thread.
 std::vector<ConflictEdge> findConflicts(const AgentList& board, std::int64_t nowMs,
                                         std::int64_t windowMs = kConflictWindowMs);
 

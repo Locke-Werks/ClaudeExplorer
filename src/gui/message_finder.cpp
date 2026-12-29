@@ -3,6 +3,7 @@
 #include "claude_files.h"
 #include "json.h"
 #include "strutil.h"
+#include "transcript_text.h"
 
 #include <algorithm>
 #include <system_error>
@@ -73,64 +74,21 @@ bool tookIt(const json::Value& root, const json::Value& block)
         && stringField(root.find("toolUseResult"), "sentToSession").empty();
 }
 
-// Whether the line names one of the calls as an id. Every line of a transcript
-// passes here, and almost none gets as far as the parser.
-bool mentions(std::string_view line, const std::set<std::string>& ids)
-{
-    constexpr std::string_view key = "id\":\"";
-    for (std::size_t at = line.find(key); at != std::string_view::npos; at = line.find(key, at)) {
-        at += key.size();
-        const std::size_t end = line.find('"', at);
-        if (end == std::string_view::npos)
-            return false;
-        if (ids.contains(std::string(line.substr(at, end - at))))
-            return true;
-        at = end;
-    }
-    return false;
-}
-
 } // namespace
 
 std::map<std::string, Delivery> deliveriesIn(std::string_view             transcript,
                                              const std::set<std::string>& ids)
 {
     std::map<std::string, Delivery> out;
-    while (!transcript.empty()) {
-        const std::size_t      end  = transcript.find('\n');
-        const std::string_view line = transcript.substr(0, end);
-        transcript.remove_prefix(end == std::string_view::npos ? transcript.size() : end + 1);
-        if (!mentions(line, ids))
-            continue;
-
-        json::Value root;
-        std::string error;
-        if (!json::parse(line, &root, &error) || root.type != json::Value::Type::Object)
-            continue;
-        // Other kinds of record repeat the conversation without what is around it.
-        const std::string type = stringField(&root, "type");
-        if (type != "assistant" && type != "user")
-            continue;
-        const json::Value* message = root.find("message");
-        const json::Value* content = message ? message->find("content") : nullptr;
-        if (!content)
-            continue;
-
-        for (const json::Value& block : content->array) {
-            const std::string kind = stringField(&block, "type");
-            if (kind == "tool_use") {
-                if (const std::string id = stringField(&block, "id"); ids.contains(id))
-                    out[id].to = stringField(block.find("input"), "to");
-            } else if (kind == "tool_result") {
-                const std::string id = stringField(&block, "tool_use_id");
-                if (!ids.contains(id))
-                    continue;
-                Delivery& d = out[id];
-                d.state     = tookIt(root, block) ? Delivery::State::Delivered : Delivery::State::No;
-                d.atMs      = cf::iso8601Ms(stringField(&root, "timestamp"));
-            }
+    eachCallBlock(transcript, ids, [&](const json::Value& root, const json::Value& block) {
+        if (stringField(&block, "type") == "tool_use") {
+            out[stringField(&block, "id")].to = stringField(block.find("input"), "to");
+            return;
         }
-    }
+        Delivery& d = out[stringField(&block, "tool_use_id")];
+        d.state     = tookIt(root, block) ? Delivery::State::Delivered : Delivery::State::No;
+        d.atMs      = cf::iso8601Ms(stringField(&root, "timestamp"));
+    });
     return out;
 }
 

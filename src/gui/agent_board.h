@@ -256,7 +256,16 @@ struct LoggedCall {
     std::int64_t tsMs = 0;
     std::string  tool;
     std::string  text;   // the uncut call, or the 120-char detail an older cxhook wrote
+    std::string  id;     // tool_use_id, empty when the line has none
+    std::string  sessionId;
+    std::string  agentId;   // the subagent that called it, empty for the session
 };
+
+// The call a PreToolUse line stands for.
+LoggedCall loggedCall(const AgentEvent& e);
+
+// The PreToolUse lines in `events` later than `sinceMs`, oldest first.
+std::vector<LoggedCall> callsSince(const std::vector<AgentEvent>& events, std::int64_t sinceMs);
 
 // The PreToolUse lines in `events` (time-ordered, as the log is) past a
 // high-water mark, oldest first. `markMs` and `atMark` are the reader's cursor:
@@ -463,11 +472,16 @@ inline constexpr std::size_t kMaxRecentWrites = 64;
 
 // ------------------------------------------------------------------ locations
 
-// %LOCALAPPDATA%\ClaudeExplorer\agents\events.jsonl. Empty when LocalAppData cannot
-// be resolved. Must agree with src/hook/hook.cpp, which writes it.
+// %LOCALAPPDATA%\<appFolder>\agents\events.jsonl. Empty when LocalAppData cannot
+// be resolved. Must agree with src/hook/hook.cpp, which writes it. CX_HOOK_ROOT,
+// for tests, takes the place of the folder whatever it is called.
+fs::path eventLogPath(const std::wstring& appFolder);
+
+// The one of Claude Explorer.
 fs::path eventLogPath();
 
-// %USERPROFILE%\.claude\sessions. Empty when the profile cannot be resolved.
+// %USERPROFILE%\.claude\sessions, see cf::claudeHome. Empty when the profile
+// cannot be resolved.
 fs::path sessionRegistryDir();
 
 } // namespace cx::gui
