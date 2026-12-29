@@ -4,8 +4,8 @@
 //     wetshot --look cortex --live --out shot.png
 //     wetshot --look cortex --scene file.json --t 1.5 --frames 30 --step 0.1 --out f.png
 //
-// --live shows the sessions of this machine and --scene may hold recorded ones:
-// such pictures contain what those sessions say and do not belong in the
+// --live shows the sessions of this machine, and with several --frames follows them
+// for as long as those take. --scene may hold recorded ones: such pictures contain what those sessions say and do not belong in the
 // repository.
 //
 // Software rendering, unless --gpu is given. --bench N then draws N frames and
@@ -89,27 +89,33 @@ bool parse(int argc, wchar_t** argv, Options& o)
     return o.live || o.madeUp >= 0 || !o.scene.empty();
 }
 
-// The scene after the feed has run for a while, so that messages and events of
-// that time are in it.
-ScenePtr live(double seconds)
-{
-    std::mutex              lock;
-    std::condition_variable came;
-    ScenePtr                last;
-    const auto              feed = Feed::start([&](ScenePtr s) {
-        {
-            const std::lock_guard hold(lock);
-            last = std::move(s);
-        }
-        came.notify_one();
-    });
-    if (!feed)
-        return nullptr;
-    std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
-    std::unique_lock hold(lock);
-    came.wait_for(hold, std::chrono::seconds(20), [&] { return last != nullptr; });
-    return last;
-}
+class Live {
+public:
+    Live()
+        : feed_(Feed::start([this](ScenePtr s) {
+              {
+                  const std::lock_guard hold(lock_);
+                  last_ = std::move(s);
+              }
+              came_.notify_one();
+          }))
+    {
+    }
+
+    ScenePtr last()
+    {
+        std::unique_lock hold(lock_);
+        if (feed_)
+            came_.wait_for(hold, std::chrono::seconds(20), [&] { return last_ != nullptr; });
+        return last_;
+    }
+
+private:
+    std::mutex              lock_;
+    std::condition_variable came_;
+    ScenePtr                last_;
+    std::unique_ptr<Feed>   feed_;   // last, so that it stops before the rest goes
+};
 
 // The picture as an HDR display gets it, measured against its SDR white.
 bool printLight(Renderer& r, const Picture& p)
@@ -291,8 +297,12 @@ int wmain(int argc, wchar_t** argv)
         return 1;
 
     ScenePtr scene;
+    std::unique_ptr<Live> live;
     if (o.live) {
-        scene = live(o.liveSeconds);
+        // It runs for a while first, so that messages and events of that time are in it.
+        live = std::make_unique<Live>();
+        std::this_thread::sleep_for(std::chrono::duration<double>(o.liveSeconds));
+        scene = live->last();
     } else if (!o.scene.empty()) {
         Scene       s;
         std::string error;
@@ -345,8 +355,35 @@ int wmain(int argc, wchar_t** argv)
                    o.t, shown);
         stage.setScene(scene);
     }
+    // Several pictures of live sessions follow them: everything between two pictures is
+    // drawn as well, or nothing would have moved to where it is by then.
+    if (live && o.frames > 1) {
+        const auto begin = std::chrono::steady_clock::now();
+        double     was   = 0;
+        for (int i = 0; i < o.frames;) {
+            const double t =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+            const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         std::chrono::system_clock::now().time_since_epoch())
+                                         .count();
+            stage.setScene(live->last());
+            if (stage.draw(g, renderer->beginGlyphs(), now, t, shown)) {
+                const Picture p{g, shown.style, shown.look->background, t, o.W, o.H, 0,
+                                static_cast<float>(t - was)};
+                if (!renderer->renderToPixels(p, pixels) ||
+                    (t >= i * o.step && !writePng(numbered(o.out, i++), o.W, o.H, pixels))) {
+                    std::fprintf(stderr, "cannot make the picture\n");
+                    return 1;
+                }
+                was = t;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        }
+        return 0;
+    }
+
     const int                 n = std::max(o.bench, o.frames);
-    Flicker                   flicker(o.step, o.W, o.H);
+    Flicker                  flicker(o.step, o.W, o.H);
     for (int i = 0; i < n; ++i) {
         const double       t     = o.t + i * o.step;
         const std::int64_t now   = scene->madeMs + static_cast<std::int64_t>(t * 1000);
