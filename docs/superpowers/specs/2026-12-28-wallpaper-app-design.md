@@ -79,7 +79,7 @@ Three methods, tried in this order by the test. The app keeps all that work behi
 
 ## Names
 
-The user chose **Wetware**. Synapse was dropped because Razer's Windows tray program has that name. Afterimage, Nightshift, Undertow and Cortex Live were the other suggestions. Wetware was not checked against trademarks or existing products. That check belongs before the first release.
+The user chose **Wetware**. Synapse was dropped because Razer's Windows tray program has that name. Afterimage, Nightshift, Undertow and Cortex Live were the other suggestions. A quick search found no Windows wallpaper or desktop product called Wetware. It did find US trademark applications for WETWARE (serial 98899743, marketing software) and WETWARE AI STUDIO (serial 99125661), and an Australian registration by Wetware Pty Ltd. The user knows this and decided to go ahead. This was not a legal clearance.
 
 | What | Name |
 |---|---|
