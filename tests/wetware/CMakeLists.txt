@@ -62,6 +62,20 @@ foreach(_file IN LISTS _tests)
         AUTOMOC OFF
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
     )
-    add_test(NAME ${_test} COMMAND ${_test})
-    set_tests_properties(${_test} PROPERTIES TIMEOUT 300)
+    if(_test STREQUAL "wetware_looks")
+        # One run for each look, so that the time limit holds for one of them.
+        foreach(_id IN LISTS WETWARE_LOOKS)
+            if(NOT EXISTS "${CMAKE_SOURCE_DIR}/src/wetware/looks/look_${_id}.cpp")
+                continue()
+            endif()
+            add_test(NAME ${_test}_${_id} COMMAND ${_test})
+            set_tests_properties(${_test}_${_id} PROPERTIES
+                TIMEOUT 300
+                ENVIRONMENT "WETWARE_TEST_LOOK=${_id}"
+            )
+        endforeach()
+    else()
+        add_test(NAME ${_test} COMMAND ${_test})
+        set_tests_properties(${_test} PROPERTIES TIMEOUT 300)
+    endif()
 endforeach()

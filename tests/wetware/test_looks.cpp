@@ -23,6 +23,24 @@ struct Size {
     float W, H, ui;
 };
 
+// All of them, or the one in WETWARE_TEST_LOOK: ctest runs each look on its own,
+// because all together take longer than a slow machine has time for.
+std::vector<const Look*> lookedAt()
+{
+    const auto  all = looks();
+    char        id[64]{};
+    std::size_t length = 0;
+    if (getenv_s(&length, id, "WETWARE_TEST_LOOK") != 0) {
+        CHECK_NOTE(false, "WETWARE_TEST_LOOK is too long");
+        return {};
+    }
+    if (length == 0)
+        return {all.begin(), all.end()};
+    const Look* one = findLook(id);
+    CHECK_NOTE(one, std::string("there is no look ") + id);
+    return one ? std::vector<const Look*>{one} : std::vector<const Look*>{};
+}
+
 struct Shot {
     Canvas g;
     Style  style;
@@ -98,7 +116,7 @@ std::vector<std::string> allowed(const Scene& s, std::int64_t now)
 TEST(textNeverTouchesText)
 {
     check::PlainGlyphs glyphs;
-    for (const Look* look : looks()) {
+    for (const Look* look : lookedAt()) {
         for (int n = 0; n <= 14; ++n) {
             for (const Size z : {Size{kW, kH, 1}, Size{1920, 1080, 1}, Size{3840, 2160, 1.5f}}) {
                 const Scene  s = check::madeUp(n);
@@ -124,7 +142,7 @@ TEST(textNeverTouchesText)
 TEST(allWordsComeFromTheScene)
 {
     check::PlainGlyphs glyphs;
-    for (const Look* look : looks()) {
+    for (const Look* look : lookedAt()) {
         for (const int n : {0, 1, 3, 9, 14}) {
             const Scene  s  = check::madeUp(n);
             const auto   ok = allowed(s, check::kSceneNow);
@@ -146,7 +164,7 @@ TEST(allWordsComeFromTheScene)
 TEST(workingSessionsCanBeRead)
 {
     check::PlainGlyphs glyphs;
-    for (const Look* look : looks()) {
+    for (const Look* look : lookedAt()) {
         for (const int n : {1, 5, 9, 14}) {
             const Scene  s = check::madeUp(n);
             const Layout l = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
@@ -164,7 +182,7 @@ TEST(workingSessionsCanBeRead)
 TEST(everySessionAndPanelHasAPlace)
 {
     check::PlainGlyphs glyphs;
-    for (const Look* look : looks()) {
+    for (const Look* look : lookedAt()) {
         for (const int n : {1, 9, 14}) {
             const Scene  s = check::madeUp(n);
             const Layout l = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
@@ -182,7 +200,7 @@ TEST(everySessionAndPanelHasAPlace)
 TEST(aNewPanelMovesNothing)
 {
     check::PlainGlyphs glyphs;
-    for (const Look* look : looks()) {
+    for (const Look* look : lookedAt()) {
         for (const int n : {1, 3, 6}) {
             const Scene  s = check::madeUp(n);
             const Layout a = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
@@ -212,7 +230,7 @@ TEST(aNewPanelMovesNothing)
 TEST(nobodyGrowsWhileASessionLeaves)
 {
     check::PlainGlyphs glyphs;
-    for (const Look* look : looks()) {
+    for (const Look* look : lookedAt()) {
         for (const int n : {5, 9, 14}) {
             Scene        s = check::madeUp(n);
             const Layout a = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
@@ -240,7 +258,7 @@ TEST(nobodyGrowsWhileASessionLeaves)
 TEST(theSameSceneGivesTheSamePicture)
 {
     check::PlainGlyphs glyphs;
-    for (const Look* look : looks()) {
+    for (const Look* look : lookedAt()) {
         const Scene  s = check::madeUp(7);
         const Layout l = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
         Shot         a, b;
@@ -258,7 +276,7 @@ TEST(theSameSceneGivesTheSamePicture)
 TEST(aLayoutIsFoundInTime)
 {
     check::PlainGlyphs glyphs;
-    for (const Look* look : looks()) {
+    for (const Look* look : lookedAt()) {
         for (const int n : {9, 14}) {
             const Scene s     = check::madeUp(n);
             const auto  start = std::chrono::steady_clock::now();
