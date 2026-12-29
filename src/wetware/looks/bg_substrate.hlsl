@@ -121,14 +121,21 @@ float3 hazeAt(Ray r, float off)
     float  near = rayTo(r, -0.40 * view.y), far = rayTo(r, user[0].y);
     float  dt = (far - near) / kSteps, trans = 1;
     float3 c = 0;
+    // One push for the whole ray: the haze is thin.
+    float3 mid  = rayAt(r, (near + far) / 2);
+    float3 push = shockSource(mid) - mid;
     for (int s = 0; s < kSteps; s++) {
         float  t0 = near + s * dt;
-        float3 w  = shockSource(rayAt(r, t0 + off * dt)) / view.y;
+        float3 w  = (rayAt(r, t0 + off * dt) + push) / view.y;
         // Two banks that drift past each other.
         float3 a  = w * float3(2.6, 3.4, 1.6) + float3(time * 0.085, -time * 0.020, time * 0.02);
         float3 b  = w * float3(6.5, 8.0, 3.0) + float3(time * 0.12, time * 0.09, 4);
-        float  n  = n3(a + 1.1 * n3(a * 0.7 + 3)), fine = n3(b);
-        float  d  = smoothstep(0.38, 0.85, n) * (0.35 + 1.3 * fine);
+        float  n  = n3(a + 1.1 * n3(a * 0.7 + 3));
+        // Half of the room has no haze.
+        [branch] if (n <= 0.385)
+            continue;
+        float  fine = n3(b);
+        float  d = smoothstep(0.38, 0.85, n) * (0.35 + 1.3 * fine);
         c += trans * d * ((haze0.rgb + haze1.rgb * fine) * (1.7 / kSteps) + 0.85 * lightsAlong(r, t0, t0 + dt));
         trans *= exp(-d * dt / (1.6 * view.y));
     }
@@ -166,11 +173,15 @@ float4 psBackground(Full i) : SV_Target
     float3 run = 0;
     for (int j = 0; j < (int)user[0].w; j++) {
         float4 a = user[kFronts + 3 * j], b = user[kFronts + 3 * j + 1];
-        float  d = wayFrom(p, a);
-        float  ways = n3(float3(p / (150 * U), b.w * 31));
-        float  x = b.x - d + (ways - 0.5) * 170 * U;
-        x        = b.y < 0 ? -x : x;
+        float  x = b.x - wayFrom(p, a);
         float  tail = abs(b.y);
+        // Neither its head nor what is left of its tail gets here, whatever the ways are.
+        float  most = 85 * U, ahead = b.y < 0 ? -x : x;
+        [branch] if (ahead < -most - 45 * U || ahead > most + 7 * tail)
+            continue;
+        float  ways = n3(float3(p / (150 * U), b.w * 31));
+        x += (ways - 0.5) * 170 * U;
+        x = b.y < 0 ? -x : x;
         float  l = x < 0 ? exp(-sq(x / (16 * U))) : exp(-x / tail);
         l *= lerp(smoothstep(0.30, 0.66, ways), 1, b.z);
         // Hot at its head, and it cools to amber behind it.
@@ -184,7 +195,8 @@ float4 psBackground(Full i) : SV_Target
     float2 to    = float2(cos(user[1].x), sin(user[1].x));
     float  aside = dot(p, float2(-to.y, to.x)) / (430 * U);
     float  beam  = smoothstep(0.35, 0.85, n3(float3(aside + 40, time * 0.05, 2)));
-    beam *= shadowAt(p, to) * user[1].y;
+    [branch] if (beam > 0)
+        beam *= shadowAt(p, to) * user[1].y;
 
     const float3 amber = float3(1, 0.40, 0.07);
     float  side  = 0.5 + 0.9 * saturate(cu.y * dot(cu.zw, to));

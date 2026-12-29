@@ -434,14 +434,15 @@ int wmain(int argc, wchar_t** argv)
             return 1;
         }
     }
-    const auto median = [](std::vector<double> v) {
+    const auto part = [](std::vector<double> v, double of) {
         std::sort(v.begin(), v.end());
-        return v.empty() ? 0 : v[v.size() / 2];
+        return v.empty() ? 0 : v[static_cast<std::size_t>(static_cast<double>(v.size() - 1) * of)];
     };
+    const auto median = [&](const std::vector<double>& v) { return part(v, .5); };
     std::printf("%zu shapes, %zu bursts, %.2f ms to draw", g.inst.size(), g.bursts.size(),
                 median(cpu));
     if (o.bench)
-        std::printf(", %.3f ms on the card, %.0f MB", median(gpu),
+        std::printf(", %.3f ms on the card, 95%% below %.3f, %.0f MB", median(gpu), part(gpu, .95),
                     renderer->videoMemory() / 1048576.0);
     std::printf("\n");
     if (o.flicker)
