@@ -90,8 +90,15 @@ void DisplayReader::run()
         } else {
             compare_ = false;
             lock.unlock();
-            const bool same = read_ || stillTrue(last_);
+            const bool stale = !read_ && watch_.changed();
+            const bool same  = read_ || stillTrue(last_);
             lock.lock();
+            if (stale) {
+                // A change is under way, so it has to settle first.
+                request_   = true;
+                requested_ = Clock::now();
+                continue;
+            }
             if (same)
                 continue;
         }

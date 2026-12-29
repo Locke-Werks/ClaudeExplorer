@@ -1,8 +1,10 @@
 #include "host/monitors.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cwchar>
 
+#include <dwmapi.h>
 #include <shellscalingapi.h>
 
 using Microsoft::WRL::ComPtr;
@@ -10,8 +12,8 @@ using Microsoft::WRL::ComPtr;
 namespace cx::wet {
 namespace {
 
-constexpr float     kNominalWhite = 80;   // nits of scRGB 1.0
-constexpr ULONGLONG kLookMs       = 1000;
+constexpr float  kNominalWhite   = 80;   // nits of scRGB 1.0
+constexpr double kNominalRefresh = 60;
 
 // Rectangles and scale are only real numbers for a thread that says it knows
 // about DPI, whatever the program's manifest says.
@@ -38,6 +40,7 @@ struct Path {
     std::wstring  device;
     std::wstring  name;
     DisplayTarget target;
+    double        refresh = 0;   // 0 when unknown
 };
 
 struct Output {
@@ -54,6 +57,25 @@ bool ask(T& question, DISPLAYCONFIG_DEVICE_INFO_TYPE type, LUID adapter, UINT32 
     question.header.adapterId = adapter;
     question.header.id        = id;
     return DisplayConfigGetDeviceInfo(&question.header) == ERROR_SUCCESS;
+}
+
+// A tenth is enough, since the clock of the frames follows the real one, and hides
+// the noise of a rate that is measured. Virtual displays can say anything.
+double rateOf(UINT32 numerator, UINT32 denominator)
+{
+    if (denominator == 0)
+        return 0;
+    const double hertz = std::round(10. * numerator / denominator) / 10;
+    return hertz >= 20 && hertz <= 1000 ? hertz : 0;
+}
+
+double composedRate()
+{
+    DWM_TIMING_INFO info{};
+    info.cbSize = sizeof(info);
+    if (FAILED(DwmGetCompositionTimingInfo(nullptr, &info)))
+        return 0;
+    return rateOf(info.rateRefresh.uiNumerator, info.rateRefresh.uiDenominator);
 }
 
 std::vector<Path> readPaths()
@@ -92,6 +114,7 @@ std::vector<Path> readPaths()
         path.device  = target.monitorDevicePath;
         path.name    = target.monitorFriendlyDeviceName;
         path.target  = {p.targetInfo.adapterId, p.targetInfo.id, true};
+        path.refresh = rateOf(p.targetInfo.refreshRate.Numerator, p.targetInfo.refreshRate.Denominator);
         out.push_back(std::move(path));
     }
     return out;
@@ -154,7 +177,7 @@ bool Monitor::operator==(const Monitor& o) const
     return id == o.id && name == o.name && handle == o.handle && EqualRect(&bounds, &o.bounds)
         && EqualRect(&workArea, &o.workArea) && scale == o.scale && primary == o.primary
         && adapter.HighPart == o.adapter.HighPart && adapter.LowPart == o.adapter.LowPart
-        && hdr == o.hdr && sdrWhite == o.sdrWhite;
+        && hdr == o.hdr && sdrWhite == o.sdrWhite && refresh == o.refresh;
 }
 
 Displays readDisplays()
@@ -167,6 +190,7 @@ Displays readDisplays()
     const std::vector<Output> outputs = readOutputs();
 
     Displays out;
+    out.composed = composedRate();
     for (HMONITOR handle : handles) {
         MONITORINFOEXW info{};
         info.cbSize = sizeof(info);
@@ -203,6 +227,16 @@ Displays readDisplays()
             m.name = path->name;
             target = path->target;
         }
+        // Frames reach a monitor at its own rate or at that of the primary one,
+        // depending on how Windows shows them. Taking the lower one is safe: too
+        // high a guess would leave out frames that could have been shown.
+        const double own = path != paths.end() ? path->refresh : 0;
+        if (own > 0 && out.composed > 0)
+            m.refresh = std::min(own, out.composed);
+        else if (own > 0 || out.composed > 0)
+            m.refresh = std::max(own, out.composed);
+        else
+            m.refresh = kNominalRefresh;
         const bool taken = std::any_of(out.monitors.begin(), out.monitors.end(),
                                        [&](const Monitor& other) { return other.id == m.id; });
         if (m.id.empty() || taken) {
@@ -238,6 +272,10 @@ std::vector<Monitor> readMonitors()
 
 bool stillTrue(const Displays& displays)
 {
+    // More than the noise of a rate that is measured.
+    if (std::fabs(composedRate() - displays.composed) > .5)
+        return false;
+
     const DpiAware aware;
     for (std::size_t i = 0; i < displays.monitors.size(); ++i) {
         const Monitor& m = displays.monitors[i];
@@ -260,12 +298,6 @@ DisplayWatch::DisplayWatch()
 
 bool DisplayWatch::changed()
 {
-    const std::lock_guard lock(mutex_);
-    const ULONGLONG       now = GetTickCount64();
-    if (now - looked_ < kLookMs)
-        return false;
-    looked_ = now;
-
     if (factory_ && factory_->IsCurrent())
         return false;
     // A factory never becomes current again.

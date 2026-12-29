@@ -7,6 +7,7 @@ wet_library(wet_host
     LINK
         d3d11
         dcomp
+        dwmapi
         dxgi
         shcore
         user32

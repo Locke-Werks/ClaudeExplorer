@@ -458,18 +458,59 @@ TEST(reducedLooksAlmostTheSame)
     s.style.haze0 = {.02f, .02f, .02f};
     s.style.bloom = .6f;
     const Shot a  = shoot(g, s);
-    renderer().setReduced(true);
-    const Shot b = shoot(g, s);
-    renderer().setReduced(false);
-    const Shot c = shoot(g, s);
-
-    CHECK(biggestDifference(a, c) == 0);
-    const double left = b.sum(-200, -150, 20, 150) / a.sum(-200, -150, 20, 150);
-    CHECK_NOTE(left > .9 && left < 1.1, std::to_string(left));
-    // The haze has a part in both.
-    const double dots = b.sum(45, -40, 120, 40) / a.sum(45, -40, 120, 40);
-    CHECK_NOTE(dots < .95, std::to_string(dots));
+    for (const Detail detail : {Detail::Lean, Detail::SmallBloom}) {
+        renderer().setDetail(detail);
+        const Shot   b    = shoot(g, s);
+        const double left = b.sum(-200, -150, 20, 150) / a.sum(-200, -150, 20, 150);
+        CHECK_NOTE(left > .9 && left < 1.1, std::to_string(left));
+        // The haze has a part in both.
+        const double dots = b.sum(45, -40, 120, 40) / a.sum(45, -40, 120, 40);
+        CHECK_NOTE(dots < .95, std::to_string(dots));
+    }
+    renderer().setDetail(Detail::Full);
+    CHECK(biggestDifference(a, shoot(g, s)) == 0);
     checkQuiet();
+}
+
+TEST(warmingUpLeavesNothingBehind)
+{
+    Canvas g;
+    begin(g);
+    block(g, {}, 20, {4, 4, 4});
+    g.trail(0);
+    Setup s;
+    s.style.trail   = .9f;
+    const Shot   a  = shoot(g, s);
+    const Picture p{g, s.style, {}, 0, 400, 300, 0, .1f};
+    renderer().warmUp({&p, 1}, {});
+    PassTimes times;
+    CHECK(!renderer().nextTimes(times));
+    CHECK(!renderer().lost());
+
+    // The trails of it are gone, though this picture would take them over.
+    Canvas empty;
+    begin(empty);
+    s.dt = .1f;
+    const Shot b = shoot(empty, s);
+    CHECK(b.sum(-30, -30, 30, 30) <= shoot(empty, {}).sum(-30, -30, 30, 30) + 1);
+    CHECK(a.sum(-30, -30, 30, 30) > b.sum(-30, -30, 30, 30));
+    checkQuiet();
+}
+
+TEST(eachPictureIsTimedOnce)
+{
+    Canvas g;
+    begin(g);
+    block(g, {}, 20, {1, 1, 1});
+    PassTimes p;
+    while (renderer().nextTimes(p)) {
+    }
+    for (int i = 0; i < 5; ++i)
+        shoot(g);
+    int count = 0;
+    while (renderer().nextTimes(p))
+        ++count;
+    CHECK_NOTE(count >= 1 && count <= 11, std::to_string(count));   // six may be from before
 }
 
 TEST(sizesTakeTurns)

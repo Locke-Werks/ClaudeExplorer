@@ -18,7 +18,8 @@ struct ID3D11RenderTargetView;
 //
 // Haze or the look's background at a quarter of the size, instances and particles
 // in their order, trails, light shafts, seven steps of bloom, one pass for tone
-// mapping. Linear FP16 up to the output. The budget is 2 ms at 2940x1848.
+// mapping. Linear FP16 up to the output. The budget is 2 ms at 2940x1848, for 95 of
+// 100 pictures.
 namespace cx::wet {
 
 // Font files and metrics, shared by all renderers. Safe on any thread.
@@ -50,10 +51,27 @@ struct Picture {
     float dt   = 0;
 };
 
-// Where the time of one picture goes on the card, in ms.
+// Where the time of one picture goes on the card, in ms. `wait` is not in the total:
+// it is how long the card stood still until the target was free, which says nothing
+// about what the picture costs.
 struct PassTimes {
     double total = 0, background = 0, trails = 0, shapes = 0, bloom = 0, shafts = 0, final = 0;
+    double wait = 0;
 };
+
+// How much of a picture is drawn. Each keeps what the one before leaves out.
+enum class Detail {
+    Full,
+    Lean,         // background at half the size, a quarter of its samples, and half the particles
+    SmallBloom,   // bloom without its finest step, and light shafts at half the size
+};
+
+// Where the wallpaper stands among all who want the card: -7 only when nobody else
+// does, which may be never, 0 like any program, 7 first. 0 because a frame that
+// waits behind a video encoder is late, whatever little it costs. -5 lets a game go
+// first instead. The variable WETWARE_GPU_PRIORITY in the environment wins over it.
+constexpr int kGpuPriority = 0;
+int           gpuPriority();
 
 class Renderer {
 public:
@@ -81,12 +99,18 @@ public:
     // Offscreen, as sRGB BGRA8. For tests and pictures. False when it failed.
     virtual bool renderToPixels(const Picture& p, std::vector<std::uint8_t>& bgra) = 0;
 
+    // Draws these, all of one size, into a target of its own, and waits until the card
+    // is done. A driver finishes a shader at its first use, which takes many frames,
+    // so do this before anybody looks. Leaves no trails and no times behind.
+    virtual void warmUp(std::span<const Picture> pictures, const Output& o) = 0;
+
     // GPU time of one recent picture in ms, 0 while unknown. Never waits.
     virtual double    gpuMs() const     = 0;
     virtual PassTimes passTimes() const = 0;
+    // The times of each picture once, oldest first. False when there are no more.
+    virtual bool nextTimes(PassTimes& out) = 0;
 
-    // Halves the background and bloom sizes and leaves out every other particle.
-    virtual void setReduced(bool reduced) = 0;
+    virtual void setDetail(Detail detail) = 0;
 
     // The device is gone, or it could not make what a picture needs. Throw the
     // renderer away and make a new one.

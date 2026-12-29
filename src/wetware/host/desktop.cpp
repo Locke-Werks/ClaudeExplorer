@@ -100,10 +100,9 @@ private:
     const Events  events_;
     const Options options_;
 
-    const std::shared_ptr<Mailbox>      mail_  = std::make_shared<Mailbox>();
-    const std::shared_ptr<DisplayWatch> watch_ = std::make_shared<DisplayWatch>();
-    std::unique_ptr<DisplayReader>      reader_;
-    std::thread                         thread_;
+    const std::shared_ptr<Mailbox> mail_ = std::make_shared<Mailbox>();
+    std::unique_ptr<DisplayReader> reader_;
+    std::thread                    thread_;
 
     std::mutex                            mutex_;   // the three below
     std::vector<std::wstring>             wanted_;
@@ -321,10 +320,6 @@ Entry DesktopHost::makeEntry(const Monitor& monitor)
     };
     events.emptied = [mail = mail_, this](HWND window) {
         mail->post([this, window] { conceal(window); });
-    };
-    events.presented = [mail = mail_, watch = watch_, this] {
-        if (watch->changed())
-            mail->post([this] { reader_->request(); });
     };
     return {std::make_shared<DesktopSurface>(monitor, std::move(events)), nullptr};
 }

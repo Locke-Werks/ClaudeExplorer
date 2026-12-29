@@ -40,7 +40,9 @@ private:
 
     const Read read_;
     const Done done_;
-    Displays   last_;   // the reader's thread, after start
+    // The reader's thread, after start.
+    Displays     last_;
+    DisplayWatch watch_;
 
     std::mutex              mutex_;
     std::condition_variable wake_;

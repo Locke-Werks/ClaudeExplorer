@@ -1,9 +1,17 @@
 #include "host/surface.h"
 
+#include <algorithm>
+
 using Microsoft::WRL::ComPtr;
 
 namespace cx::wet {
 namespace {
+
+// One on screen, one finished in reserve, one to draw into. With two the card has
+// to wait in each frame until the display lets go of the other one, and a single
+// late frame is seen. A wallpaper has no use for the lower latency.
+constexpr UINT kBuffers = 3;
+constexpr UINT kQueued  = kBuffers - 1;
 
 bool isDeviceLost(HRESULT hr)
 {
@@ -97,7 +105,7 @@ bool DesktopSurface::makeChain(ID3D11Device* device, SIZE size)
     desc.Format           = DXGI_FORMAT_R16G16B16A16_FLOAT;
     desc.SampleDesc.Count = 1;
     desc.BufferUsage      = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount      = 2;
+    desc.BufferCount      = kBuffers;
     desc.Scaling          = DXGI_SCALING_STRETCH;   // the only one for composition
     desc.SwapEffect       = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.AlphaMode        = DXGI_ALPHA_MODE_IGNORE;
@@ -113,7 +121,8 @@ bool DesktopSurface::makeChain(ID3D11Device* device, SIZE size)
     UINT support = 0;
     if (FAILED(chain_->CheckColorSpaceSupport(scRgb, &support))
         || !(support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT)
-        || FAILED(chain_->SetColorSpace1(scRgb)) || FAILED(chain_->SetMaximumFrameLatency(1)))
+        || FAILED(chain_->SetColorSpace1(scRgb))
+        || FAILED(chain_->SetMaximumFrameLatency(kQueued)))
         return false;
 
     ready_.Attach(chain_->GetFrameLatencyWaitableObject());
@@ -148,13 +157,13 @@ bool DesktopSurface::showChain()
     return SUCCEEDED(visual_->SetContent(chain_.Get())) && SUCCEEDED(composition_->Commit());
 }
 
-Surface::Shown DesktopSurface::present()
+Surface::Shown DesktopSurface::present(int refreshes)
 {
     // Present succeeds even when the window is long gone, so ask.
     if (!chain_ || place().version != bound_ || !IsWindow(composed_))
         return Shown::Again;
 
-    const HRESULT hr = chain_->Present(1, 0);
+    const HRESULT hr = chain_->Present(static_cast<UINT>(std::clamp(refreshes, 1, kMostRefreshes)), 0);
     if (isDeviceLost(hr))
         return Shown::DeviceLost;
     if (FAILED(hr)) {
@@ -171,7 +180,6 @@ Surface::Shown DesktopSurface::present()
         shown_ = true;
         events_.firstFrame(composed_);
     }
-    events_.presented();
     return Shown::Ok;
 }
 

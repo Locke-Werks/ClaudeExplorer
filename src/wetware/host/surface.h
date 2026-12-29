@@ -26,7 +26,6 @@ public:
     struct Events {
         std::function<void(HWND)> firstFrame;   // the window may be shown
         std::function<void(HWND)> emptied;      // the window has no picture now
-        std::function<void()>     presented;
     };
 
     DesktopSurface(Monitor monitor, Events events);
@@ -45,7 +44,7 @@ public:
     void                    unbind() override;
     HANDLE                  ready() const override;
     ID3D11RenderTargetView* target() override { return view_.Get(); }
-    Shown                   present() override;
+    Shown                   present(int refreshes) override;
 
 private:
     struct Place {

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "app/budget.h"
+#include "app/frame_clock.h"
+#include "app/frame_stats.h"
 #include "host/desktop.h"
 #include "render/renderer.h"
 #include "stage/stage.h"
@@ -9,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -26,6 +29,8 @@ public:
         std::function<std::vector<std::shared_ptr<Surface>>()> surfaces;
         // Software is for tests: the real app never draws on the processor.
         Renderer::Kind kind = Renderer::Kind::Hardware;
+        // Those that may come later, to have their shaders ready.
+        std::span<const Look* const> looks{};
     };
 
     RenderLoop(Sources sources, std::shared_ptr<Fonts> fonts, const Look& look);
@@ -47,11 +52,9 @@ public:
 
     // Since the start, for tests and measuring.
     std::uint64_t frames() const { return frames_.load(); }
-    double        gpuMs() const { return gpuMs_.load(); }   // of a recent frame
-    double        cpuMs() const { return cpuMs_.load(); }
-    // The longest time between two frames of one monitor since the last call.
-    double        longestGapMs() { return gapMs_.exchange(0); }
     Budget::Level level() const { return shownLevel_.load(); }
+    // Since the last call.
+    FrameStats::Summary takeStats() { return stats_.take(); }
 
 private:
     struct Device {
@@ -60,6 +63,7 @@ private:
         double                    retryAt = 0;
         double                    wait    = 1;
         double                    madeAt  = 0;
+        bool                      warm    = false;
     };
     struct View {
         std::shared_ptr<Surface> surface;
@@ -70,7 +74,15 @@ private:
         bool                     may     = false;     // the swap chain waits for a frame
         double                   nextAt  = 0;
         double                   retryAt = 0;
-        double                   last    = 0;         // time of its last frame, 0 after a pause
+        double                   last    = 0;         // when it drew last, 0 after a pause
+        FrameClock               clock;
+
+        // The next frame starts afresh and may come at once.
+        void restart()
+        {
+            nextAt = last = 0;
+            clock.restart();
+        }
     };
 
     void    run();
@@ -79,7 +91,11 @@ private:
     bool    prepare(View& v, double now);
     Device* deviceFor(const LUID& adapter, double now);
     void    drop(Device& d, double now);
+    void    warmUp(Renderer& r, const Monitor& m);
     void    frame(View& v, double now);
+    // Refreshes of the display for one frame, and as seconds.
+    int     refreshes(const View& v) const;
+    double  step(const View& v) const { return refreshes(v) / v.surface->monitor().refresh; }
     double  clock() const;
 
     const Sources                sources_;
@@ -99,8 +115,8 @@ private:
 
     std::atomic<bool>          moving_{false};
     std::atomic<std::uint64_t> frames_{0};
-    std::atomic<double>        gpuMs_{0}, cpuMs_{0}, gapMs_{0};
     std::atomic<Budget::Level> shownLevel_{Budget::Level::Full};
+    FrameStats                 stats_;
 
     // The render thread's.
     std::vector<std::unique_ptr<Device>> devices_;
@@ -113,6 +129,7 @@ private:
     double                               driftFrom_ = 0;   // the clock when `t` was 0
     Canvas                               canvas_;
     Budget                               budget_;
+    WallClock                            wall_;
 
     std::thread thread_;
 };

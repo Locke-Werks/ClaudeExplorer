@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 
+#include <avrt.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
@@ -11,11 +12,6 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-// A little less than one frame at the rate, because the display sets the pace
-// and this only leaves out some of its frames. Fits 60, 75, 120 and 144 Hz.
-constexpr double kGap60 = .013;
-constexpr double kGap30 = .028;
-
 constexpr double kMostWait = 30;   // between two tries to make a device
 
 bool same(const LUID& a, const LUID& b)
@@ -23,11 +19,19 @@ bool same(const LUID& a, const LUID& b)
     return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
 }
 
-std::int64_t wallMs()
+double timeOfDay()
 {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::system_clock::now().time_since_epoch())
+    return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch())
         .count();
+}
+
+Detail detailOf(Budget::Level level)
+{
+    switch (level) {
+    case Budget::Level::Full: return Detail::Full;
+    case Budget::Level::Lean: return Detail::Lean;
+    default: return Detail::SmallBloom;
+    }
 }
 
 // Null means the default adapter, also for a virtual display whose adapter
@@ -189,7 +193,7 @@ void RenderLoop::matchSurfaces()
         if (visible && !v.visible) {
             // The present, without a replay of what happened meanwhile.
             v.stage->settle();
-            v.last = v.nextAt = 0;
+            v.restart();
         }
         v.visible = visible;
     }
@@ -224,12 +228,54 @@ RenderLoop::Device* RenderLoop::deviceFor(const LUID& adapter, double now)
         d->renderer = Renderer::create(fonts_, a.Get(), sources_.kind);
         if (d->renderer) {
             d->madeAt = now;
-            d->renderer->setReduced(budget_.level() == Budget::Level::Reduced);
+            d->warm   = false;
+            d->renderer->setDetail(detailOf(budget_.level()));
         } else {
             drop(*d, now);
         }
     }
     return d;
+}
+
+// One picture for each background, with everything that has a shader or a buffer
+// of its own. Its content does not matter: nobody sees it.
+void RenderLoop::warmUp(Renderer& r, const Monitor& m)
+{
+    const int w = static_cast<int>(m.bounds.right - m.bounds.left);
+    const int h = static_cast<int>(m.bounds.bottom - m.bounds.top);
+
+    Style style;
+    style.trail  = .5f;
+    style.shafts = 1;
+
+    Canvas g;
+    g.begin(r.beginGlyphs(), 1, style.dist);
+    g.glow({}, 200, {1, 1, 1});
+    g.line({-200, 0, 0}, {200, 0, 0}, 2, 2, {1, 1, 1});
+    g.trail(0);
+    Emitter e;
+    e.spreadX = kX * 200;
+    e.count   = 100;
+    e.color = e.colorEnd = {1, 1, 1};
+    g.emit(e);
+    Shock shock;
+    shock.age = .1f;
+    g.shock(shock);
+    g.lights.push_back({{}, 200, {1, 1, 1}});
+
+    std::vector<Picture> pictures;
+    const auto           add = [&](const Look& look) {
+        pictures.push_back({g, style, look.background, 1, w, h, -1, 0});
+    };
+    add(*look_);
+    for (const Look* look : sources_.looks)
+        if (look != look_)
+            add(*look);
+
+    Output out;
+    out.hdr      = m.hdr;
+    out.sdrWhite = m.sdrWhite;
+    r.warmUp(pictures, out);
 }
 
 // Everything on it goes. The scene and the stages know nothing of devices.
@@ -241,7 +287,7 @@ void RenderLoop::drop(Device& d, double now)
         v->surface->unbind();
         v->device = nullptr;
         v->may    = false;
-        v->last   = 0;
+        v->restart();
     }
     // One that worked for a while was not a failed try.
     if (d.renderer && now - d.madeAt > 60)
@@ -257,7 +303,8 @@ bool RenderLoop::prepare(View& v, double now)
     if (v.device && v.device->renderer->lost())
         drop(*v.device, now);
 
-    const LUID adapter = v.surface->monitor().adapter;
+    const Monitor& monitor = v.surface->monitor();
+    const LUID     adapter = monitor.adapter;
     if (v.device && v.surface->ready() && same(v.device->adapter, adapter))
         return true;
     if (now < v.retryAt)
@@ -267,6 +314,11 @@ bool RenderLoop::prepare(View& v, double now)
     if (!d->renderer) {
         v.retryAt = d->retryAt;
         return false;
+    }
+    // Before the window has its first picture.
+    if (!d->warm) {
+        d->warm = true;
+        warmUp(*d->renderer, monitor);
     }
     if (v.device && v.device != d)
         v.surface->unbind();
@@ -290,10 +342,13 @@ void RenderLoop::frame(View& v, double now)
         return;
     }
 
-    const std::int64_t wall = wallMs();
-    const double       t    = now - driftFrom_;
-    Stage::Shown       shown;
+    const int              stay = refreshes(v);
+    const FrameClock::Time time = v.clock.next(now, step(v));
+    const std::int64_t     wall = wall_.ms(time.at, now, timeOfDay());
+    const double           t    = time.at - driftFrom_;
+    Stage::Shown           shown;
     if (!v.stage->draw(canvas_, r.beginGlyphs(), wall, t, shown)) {
+        v.restart();
         v.nextAt = now + .03;   // the first layout is still being looked for
         return;
     }
@@ -312,25 +367,23 @@ void RenderLoop::frame(View& v, double now)
                     static_cast<int>(m.bounds.right - m.bounds.left),
                     static_cast<int>(m.bounds.bottom - m.bounds.top),
                     v.id,
-                    v.last > 0 ? static_cast<float>(now - v.last) : 0.f};
+                    static_cast<float>(time.dt)};
     r.render(p, out, v.surface->target());
     v.may = false;
 
-    cpuMs_ = (clock() - now) * 1000;
-    gpuMs_ = r.gpuMs();
+    stats_.add(FrameStats::Cpu, (clock() - now) * 1000);
     if (v.last > 0)
-        gapMs_ = std::max(gapMs_.load(), (now - v.last) * 1000);
+        stats_.add(FrameStats::Gap, (now - v.last) * 1000);
+    v.last = now;
 
-    const bool half = only30_ || budget_.level() != Budget::Level::Full;
-    v.last          = now;
-    v.nextAt        = now + (half ? kGap30 : kGap60);
-
-    switch (v.surface->present()) {
+    // The display holds a frame for four refreshes at most. Beyond that the clock
+    // of the view alone keeps the rate.
+    switch (v.surface->present(stay <= Surface::kMostRefreshes ? stay : 1)) {
     case Surface::Shown::Ok:
         ++frames_;
         break;
     case Surface::Shown::Again:
-        v.nextAt = v.last = 0;
+        v.restart();
         break;
     case Surface::Shown::DeviceLost:
         drop(*v.device, now);
@@ -345,16 +398,32 @@ void RenderLoop::frame(View& v, double now)
     }
     moving_ = moves;
 
-    if (budget_.add(now, r.gpuMs() * count))
+    bool      other = false;
+    PassTimes times;
+    while (r.nextTimes(times)) {
+        stats_.add(FrameStats::Gpu, times.total);
+        stats_.add(FrameStats::Wait, times.wait);
+        other |= budget_.add(now, times.total * count);
+    }
+    if (other)
         for (const auto& d : devices_)
             if (d->renderer)
-                d->renderer->setReduced(budget_.level() == Budget::Level::Reduced);
+                d->renderer->setDetail(detailOf(budget_.level()));
     shownLevel_ = budget_.level();
+}
+
+int RenderLoop::refreshes(const View& v) const
+{
+    return refreshesPerFrame(v.surface->monitor().refresh,
+                             only30_ || budget_.level() == Budget::Level::Half);
 }
 
 void RenderLoop::run()
 {
     SetThreadDescription(GetCurrentThread(), L"Wetware render");
+    // So that a busy processor does not make frames late. Works without it too.
+    DWORD        task    = 0;
+    const HANDLE inFront = AvSetMmThreadCharacteristicsW(L"Games", &task);
 
     std::vector<HANDLE> handles;
     std::vector<View*>  waiting;
@@ -370,15 +439,18 @@ void RenderLoop::run()
             if (!v.visible)
                 continue;
             some = true;
-            if (!prepare(v, now)) {
+            const bool ready = prepare(v, now);
+            now              = clock();   // a new device takes a while
+            const double at  = std::max(v.nextAt, v.clock.earliest(step(v)));
+            if (!ready) {
                 due = std::min(due, std::max(v.retryAt, now + .01));
             } else if (!v.may) {
                 if (handles.size() < MAXIMUM_WAIT_OBJECTS) {
                     handles.push_back(v.surface->ready());
                     waiting.push_back(&v);
                 }
-            } else if (now < v.nextAt) {
-                due = std::min(due, v.nextAt);
+            } else if (now < at) {
+                due = std::min(due, at);
             } else {
                 frame(v, now);
                 drew = true;
@@ -397,9 +469,14 @@ void RenderLoop::run()
         SetWaitableTimer(timer_, &in, 0, nullptr, nullptr, FALSE);
         const DWORD got = WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(),
                                                  FALSE, 2000);
-        if (got >= WAIT_OBJECT_0 + 2 && got < WAIT_OBJECT_0 + handles.size())
-            waiting[got - WAIT_OBJECT_0 - 2]->may = true;
-        else if (got == WAIT_FAILED)
+        if (got >= WAIT_OBJECT_0 + 2 && got < WAIT_OBJECT_0 + handles.size()) {
+            // Only the first that is ready is reported. When drawing it takes a whole
+            // frame it is always the first again, so the others are asked too.
+            const std::size_t first = got - WAIT_OBJECT_0 - 2;
+            waiting[first]->may     = true;
+            for (std::size_t i = first + 1; i < waiting.size(); ++i)
+                waiting[i]->may = WaitForSingleObject(handles[i + 2], 0) == WAIT_OBJECT_0;
+        } else if (got == WAIT_FAILED)
             Sleep(100);
     }
 
@@ -407,6 +484,8 @@ void RenderLoop::run()
         v->surface->unbind();
     views_.clear();
     devices_.clear();
+    if (inFront)
+        AvRevertMmThreadCharacteristics(inFront);
 }
 
 } // namespace cx::wet

@@ -13,6 +13,8 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <cwchar>
+#include <deque>
 
 #include "kPsAdd.h"
 #include "kPsDown.h"
@@ -42,8 +44,12 @@ constexpr double kClockPeriod = 1024;   // as in common.hlsli
 // 48 MB of instances. A picture has about 12000.
 constexpr std::size_t kMostInstances = 500'000;
 
-// Between -7 (only when nobody else wants the card, which may be never) and 7.
-constexpr INT kGpuPriority = -5;
+// Room for a picture from the start, so that the buffer does not grow in the middle.
+constexpr std::size_t kUsualInstances = 16'000;
+
+// Shaders of a slow driver take a while, but one that hangs must not keep the
+// program from ending.
+constexpr ULONGLONG kWarmUpMostMs = 3000;
 
 // Targets that no picture has used for so many frames are given back.
 constexpr std::uint64_t kKeepFrames = 600;
@@ -123,8 +129,8 @@ struct Target {
 // All targets of one picture size. Monitors of the same size share them.
 struct Sized {
     int                             w = 0, h = 0;
-    bool                            reduced = false;
-    std::uint64_t                   used    = 0;
+    Detail                          detail = Detail::Full;
+    std::uint64_t                   used   = 0;
     Target                          scene;
     // Made when wanted.
     Target                          background, backgroundHalf, backgroundFull;
@@ -188,7 +194,7 @@ bool isDeviceError(HRESULT hr)
 // Time stamps around the passes, read some frames later without waiting.
 class Timer {
 public:
-    enum Mark { Start, Background, Trail, Shapes, Bloom, Shafts, Final, kMarks };
+    enum Mark { Start, Background, Trail, Shapes, Bloom, Shafts, Free, Final, kMarks };
 
     bool init(ID3D11Device* device)
     {
@@ -251,12 +257,34 @@ public:
                                            static_cast<double>(span.Frequency)
                                      : 0.0;
             };
-            result_ = {ms(Start, Final),  ms(Start, Background), ms(Background, Trail),
-                       ms(Trail, Shapes), ms(Shapes, Bloom),     ms(Bloom, Shafts),
-                       ms(Shafts, Final)};
+            result_ = {ms(Start, Shafts) + ms(Free, Final),
+                       ms(Start, Background),
+                       ms(Background, Trail),
+                       ms(Trail, Shapes),
+                       ms(Shapes, Bloom),
+                       ms(Bloom, Shafts),
+                       ms(Free, Final),
+                       ms(Shafts, Free)};
+            // Nobody has to ask for them.
+            if (unread_.size() == kMostUnread)
+                unread_.pop_front();
+            unread_.push_back(result_);
         }
     }
     const PassTimes& result() const { return result_; }
+    bool             next(PassTimes& out)
+    {
+        if (unread_.empty())
+            return false;
+        out = unread_.front();
+        unread_.pop_front();
+        return true;
+    }
+    void forget()
+    {
+        result_ = {};
+        unread_.clear();
+    }
 
 private:
     struct Slot {
@@ -264,10 +292,13 @@ private:
         std::array<ComPtr<ID3D11Query>, kMarks> marks;
         bool                                    pending = false;
     };
-    std::array<Slot, 6> slots_;
-    std::size_t         next_   = 0;
-    Slot*               active_ = nullptr;
-    PassTimes           result_;
+    static constexpr std::size_t kMostUnread = 16;
+
+    std::array<Slot, 6>   slots_;
+    std::size_t           next_   = 0;
+    Slot*                 active_ = nullptr;
+    PassTimes             result_;
+    std::deque<PassTimes> unread_;
 };
 
 // ----------------------------------------------------------------- renderer
@@ -289,7 +320,9 @@ public:
 
     double    gpuMs() const override { return timer_.result().total; }
     PassTimes passTimes() const override { return timer_.result(); }
-    void      setReduced(bool reduced) override { reduced_ = reduced; }
+    bool      nextTimes(PassTimes& out) override { return timer_.next(out); }
+    void      warmUp(std::span<const Picture> pictures, const Output& o) override;
+    void      setDetail(Detail detail) override { detail_ = detail; }
     bool      lost() const override
     {
         return lost_ || FAILED(device_->GetDeviceRemovedReason());
@@ -299,6 +332,9 @@ public:
 private:
     bool ok(HRESULT hr);
     bool draw(const Picture& p, const Output& o, ID3D11RenderTargetView* target);
+
+    // The finest step costs as much as all others together, and goes first.
+    std::size_t firstBloom() const { return detail_ == Detail::SmallBloom ? 1 : 0; }
 
     bool    makeTarget(Target& t, int w, int h, DXGI_FORMAT format);
     Sized*  sizedFor(int w, int h);
@@ -353,9 +389,9 @@ private:
     std::vector<UINT>        firstOf_;
     std::vector<std::size_t> order_;
 
-    std::uint64_t frame_   = 0;
-    bool          reduced_ = false;
-    bool          lost_    = false;
+    std::uint64_t frame_  = 0;
+    Detail        detail_ = Detail::Full;
+    bool          lost_   = false;
 };
 
 // Anything that fails here fails again in the next frame, so the owner has to start
@@ -385,8 +421,8 @@ bool RendererD3D11::init(std::shared_ptr<FontSet> fonts, IDXGIAdapter* adapter, 
 
     ComPtr<IDXGIDevice> dxgi;
     if (SUCCEEDED(device_.As(&dxgi))) {
-        // A game goes first. Refusal is no reason to stop.
-        dxgi->SetGPUThreadPriority(kGpuPriority);
+        // Refusal is no reason to stop.
+        dxgi->SetGPUThreadPriority(gpuPriority());
         ComPtr<IDXGIAdapter> own;
         if (SUCCEEDED(dxgi->GetAdapter(&own)))
             own.As(&adapter_);
@@ -475,32 +511,41 @@ bool RendererD3D11::makeTarget(Target& t, int w, int h, DXGI_FORMAT format)
 Sized* RendererD3D11::sizedFor(int w, int h)
 {
     std::erase_if(sized_, [&](const auto& s) { return s->used + kKeepFrames < frame_; });
-    for (const auto& s : sized_) {
-        if (s->w == w && s->h == h && s->reduced == reduced_) {
-            s->used = frame_;
-            return s.get();
-        }
-    }
+    Sized* s = nullptr;
+    for (const auto& q : sized_)
+        if (q->w == w && q->h == h)
+            s = q.get();
 
-    auto s     = std::make_unique<Sized>();
-    s->w       = w;
-    s->h       = h;
-    s->reduced = reduced_;
-    s->used    = frame_;
-    if (!makeTarget(s->scene, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT))
-        return nullptr;
-    for (int i = reduced_ ? 1 : 0; i < kBloomSteps; ++i) {
-        const int  bw = w >> (i + 1), bh = h >> (i + 1);
-        const auto at = static_cast<std::size_t>(i);
+    if (!s) {
+        auto made    = std::make_unique<Sized>();
+        made->w      = w;
+        made->h      = h;
+        made->detail = detail_;
+        if (!makeTarget(made->scene, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT))
+            return nullptr;
+        sized_.push_back(std::move(made));
+        s = sized_.back().get();
+    }
+    s->used = frame_;
+
+    // Another level comes when the card is short of time, so only what differs is
+    // made again.
+    if (s->detail != detail_) {
+        if ((s->detail == Detail::Full) != (detail_ == Detail::Full))
+            s->background = s->backgroundHalf = s->backgroundFull = {};
+        if ((s->detail == Detail::SmallBloom) != (detail_ == Detail::SmallBloom))
+            s->down[0] = s->up[0] = s->shafts = {};
+        s->detail = detail_;
+    }
+    for (std::size_t i = firstBloom(); i < kBloomSteps; ++i) {
+        const int bw = w >> (i + 1), bh = h >> (i + 1);
         // The widest step is only read.
-        if (!makeTarget(s->down[at], bw, bh, DXGI_FORMAT_R11G11B10_FLOAT) ||
-            (i + 1 < kBloomSteps && !makeTarget(s->up[at], bw, bh, DXGI_FORMAT_R11G11B10_FLOAT)))
+        if ((!s->down[i].rtv && !makeTarget(s->down[i], bw, bh, DXGI_FORMAT_R11G11B10_FLOAT)) ||
+            (i + 1 < kBloomSteps && !s->up[i].rtv &&
+             !makeTarget(s->up[i], bw, bh, DXGI_FORMAT_R11G11B10_FLOAT)))
             return nullptr;
     }
-    // The other quality of the same size is not coming back soon.
-    std::erase_if(sized_, [&](const auto& q) { return q->w == w && q->h == h; });
-    sized_.push_back(std::move(s));
-    return sized_.back().get();
+    return s;
 }
 
 // Null when there are none in this picture, or when it failed.
@@ -629,9 +674,9 @@ void RendererD3D11::fillConstants(const Picture& p, const Output& o, ID3D11Rende
         k.user[i] = finite(s.user[i], 0);
 
     // Without its finest step the bloom has one part of seven less light.
-    if (reduced_)
+    if (firstBloom() > 0)
         k.bloom *= static_cast<float>(kBloomSteps) / (kBloomSteps - 1);
-    k.particleStep = reduced_ ? 2 : 1;
+    k.particleStep = detail_ == Detail::Full ? 1 : 2;
 
     for (const Light& l : p.canvas.lights) {
         if (k.nLights == kLights)
@@ -898,17 +943,18 @@ bool RendererD3D11::draw(const Picture& p, const Output& o, ID3D11RenderTargetVi
     if (!uploadDraws(p, shapes, trailing) || !write(constants_.Get(), &k_, sizeof k_))
         return false;
 
-    const int smaller    = reduced_ ? 2 : 1;
-    const int divisor    = (p.style.fullBackground ? 1 : p.style.fineHaze ? 2 : 4) * smaller;
-    Target&   background = p.style.fullBackground ? s->backgroundFull
-                           : p.style.fineHaze     ? s->backgroundHalf
-                                                  : s->background;
+    const int smaller      = detail_ == Detail::Full ? 1 : 2;
+    const int divisor      = (p.style.fullBackground ? 1 : p.style.fineHaze ? 2 : 4) * smaller;
+    const int shaftDivisor = firstBloom() > 0 ? 8 : 4;
+    Target&   background   = p.style.fullBackground ? s->backgroundFull
+                             : p.style.fineHaze     ? s->backgroundHalf
+                                                    : s->background;
     if (divisor > 1 && !background.rtv &&
         !makeTarget(background, p.width / divisor, p.height / divisor,
                     DXGI_FORMAT_R16G16B16A16_FLOAT))
         return false;
     if (k_.nShafts > 0 && !s->shafts.rtv &&
-        !makeTarget(s->shafts, p.width / (4 * smaller), p.height / (4 * smaller),
+        !makeTarget(s->shafts, p.width / shaftDivisor, p.height / shaftDivisor,
                     DXGI_FORMAT_R11G11B10_FLOAT))
         return false;
 
@@ -979,7 +1025,7 @@ bool RendererD3D11::draw(const Picture& p, const Output& o, ID3D11RenderTargetVi
     timer_.mark(c, Timer::Shapes);
 
     // ---- bloom
-    const std::size_t finest = reduced_ ? 1 : 0;
+    const std::size_t finest = firstBloom();
     for (std::size_t i = finest; i < kBloomSteps; ++i)
         full(s->down[i], psDown_.Get(),
              i == finest ? s->scene.view.Get() : s->down[i - 1].view.Get());
@@ -997,7 +1043,13 @@ bool RendererD3D11::draw(const Picture& p, const Output& o, ID3D11RenderTargetVi
     }
     timer_.mark(c, Timer::Shafts);
 
-    // ---- output
+    // ---- output. The card waits for a back buffer at the first write to it. All
+    // before this goes to the card first, so that it is done by then, and the clear
+    // takes the wait, so that it does not count as work.
+    const float black[4] = {0, 0, 0, 1};
+    c->Flush();
+    c->ClearRenderTargetView(target, black);
+    timer_.mark(c, Timer::Free);
     full(target, p.width, p.height, psFinal_.Get(), s->scene.view.Get(), s->up[finest].view.Get(),
          shaftView);
     timer_.mark(c, Timer::Final);
@@ -1010,6 +1062,32 @@ bool RendererD3D11::draw(const Picture& p, const Output& o, ID3D11RenderTargetVi
     c->VSSetShaderResources(0, 6, none);
     c->OMSetRenderTargets(1, &noTarget, nullptr);
     return true;
+}
+
+void RendererD3D11::warmUp(std::span<const Picture> pictures, const Output& o)
+{
+    if (pictures.empty() || lost())
+        return;
+    // FP16 like the swap chain, because drivers build a shader for a format.
+    Target target;
+    if (!makeTarget(target, pictures[0].width, pictures[0].height,
+                    DXGI_FORMAT_R16G16B16A16_FLOAT) ||
+        !makeRoom(instances_, kUsualInstances, sizeof(Inst), D3D11_BIND_SHADER_RESOURCE))
+        return;
+    for (const Picture& p : pictures)
+        render(p, o, target.rtv.Get());
+    trails_.clear();
+
+    const D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
+    ComPtr<ID3D11Query>    done;
+    if (!ok(device_->CreateQuery(&desc, &done)))
+        return;
+    context_->End(done.Get());
+    const ULONGLONG end = GetTickCount64() + kWarmUpMostMs;
+    while (context_->GetData(done.Get(), nullptr, 0, 0) == S_FALSE && GetTickCount64() < end)
+        Sleep(1);
+    timer_.collect(context_.Get());
+    timer_.forget();
 }
 
 bool RendererD3D11::renderToPixels(const Picture& p, std::vector<std::uint8_t>& bgra)
@@ -1058,6 +1136,18 @@ std::uint64_t RendererD3D11::videoMemory() const
 }
 
 } // namespace
+
+int gpuPriority()
+{
+    wchar_t     text[8] = {};
+    const DWORD n       = GetEnvironmentVariableW(L"WETWARE_GPU_PRIORITY", text, ARRAYSIZE(text));
+    if (n == 0 || n >= ARRAYSIZE(text))
+        return kGpuPriority;
+    wchar_t*   end   = nullptr;
+    const long value = std::wcstol(text, &end, 10);
+    return end != text && *end == 0 && value >= -7 && value <= 7 ? static_cast<int>(value)
+                                                                  : kGpuPriority;
+}
 
 std::unique_ptr<Renderer> Renderer::create(std::shared_ptr<Fonts> fonts, IDXGIAdapter* adapter,
                                            Kind kind, bool debug)

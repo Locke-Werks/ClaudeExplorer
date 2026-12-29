@@ -13,6 +13,7 @@
 #include <atomic>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <cstdio>
@@ -66,6 +67,19 @@ bool installHooks()
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     return code == 0;
+}
+
+// Windows slows down programs without a window in front, and lets their timers
+// come late. This one is always behind all others, but seen.
+void keepPace()
+{
+    PROCESS_POWER_THROTTLING_STATE state{};
+    state.Version     = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    state.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+    // In a second call, because Windows 10 does not know it and refuses the whole.
+    state.ControlMask |= PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
 }
 
 class App {
@@ -134,9 +148,17 @@ void App::measure()
     FILE* out = nullptr;
     if (_wfopen_s(&out, measureFile_.c_str(), L"a") != 0)
         return;
-    std::fprintf(out, "visible %zu  fps %.1f  longest gap %.1f ms  gpu %.2f ms  cpu %.2f ms  level %d  memory %.0f MB\n",
-                 visible_, fps, loop_->longestGapMs(), loop_->gpuMs(), loop_->cpuMs(),
-                 static_cast<int>(loop_->level()), memory.WorkingSetSize / 1048576.);
+    // Each is median/p95/worst in ms. `wait` is the card waiting for a free back
+    // buffer, which is not part of `gpu`.
+    const FrameStats::Summary all = loop_->takeStats();
+    std::fprintf(out, "visible %zu  fps %.1f", visible_, fps);
+    for (const auto& [name, kind] : {std::pair{"gap", FrameStats::Gap}, {"gpu", FrameStats::Gpu},
+                                     {"wait", FrameStats::Wait}, {"cpu", FrameStats::Cpu}}) {
+        const Spread& s = all.of[kind];
+        std::fprintf(out, "  %s %.2f/%.2f/%.2f", name, s.median, s.p95, s.worst);
+    }
+    std::fprintf(out, "  level %d  priority %d  memory %.0f MB\n", static_cast<int>(loop_->level()),
+                 gpuPriority(), memory.WorkingSetSize / 1048576.);
     std::fclose(out);
 }
 
@@ -178,7 +200,8 @@ bool App::start(HINSTANCE instance)
         return false;
 
     loop_ = std::make_unique<RenderLoop>(
-        RenderLoop::Sources{.surfaces = [this] { return desktop_->surfaces(); }}, std::move(fonts),
+        RenderLoop::Sources{.surfaces = [this] { return desktop_->surfaces(); }, .looks = looks()},
+        std::move(fonts),
         look ? *look : *looks().front());
     drawing_ = loop_.get();
 
@@ -380,6 +403,7 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR, _In
 
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)))
         return 1;
+    keepPace();
 
     int code = 1;
     {

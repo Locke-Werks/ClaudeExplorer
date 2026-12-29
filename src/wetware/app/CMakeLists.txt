@@ -9,8 +9,11 @@ endforeach()
 wet_library(wet_app
     SOURCES
         budget.cpp
+        frame_clock.cpp
+        frame_stats.cpp
         render_loop.cpp
     LINK
+        avrt
         wet_host
         wet_render
         wet_stage

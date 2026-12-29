@@ -587,6 +587,16 @@ TEST(whiteLevelIsReportedWithoutANewBind)
     CHECK(s->monitor().hdr && s->monitor().sdrWhite == 240);
     CHECK(s->ready() != nullptr);
     CHECK(gpu.drawOk(*s));
+
+    // Nor does another refresh rate need one.
+    hdr.refresh = 120;
+    rig.displays->set({hdr});
+    const int before = *rig.changes;
+    rig.desktop->displaysChanged();
+    CHECK(soon([&] { return *rig.changes > before; }));
+    CHECK(s->monitor().refresh == 120);
+    CHECK(s->ready() != nullptr);
+    CHECK(gpu.drawOk(*s));
 }
 
 TEST(monitorsGoAndComeBack)
@@ -1036,9 +1046,10 @@ TEST(readsTheRealMonitors)
     std::printf("  %zu monitors in %.1f ms\n", now.size(), msSince(start));
     for (std::size_t i = 0; i < now.size(); ++i) {
         const Monitor& m = now[i];
-        std::printf("  %ldx%ld scale %.2f hdr %d white %.0f adapter %s\n",
-                    m.bounds.right - m.bounds.left, m.bounds.bottom - m.bounds.top, m.scale, m.hdr,
-                    m.sdrWhite, m.adapter.LowPart ? "found" : "not found");
+        std::printf("  %ldx%ld at %.1f Hz scale %.2f hdr %d white %.0f adapter %s\n",
+                    m.bounds.right - m.bounds.left, m.bounds.bottom - m.bounds.top, m.refresh,
+                    m.scale, m.hdr, m.sdrWhite, m.adapter.LowPart ? "found" : "not found");
+        CHECK(m.refresh >= 20 && m.refresh <= 1000);
         CHECK(!m.id.empty() && !m.name.empty());
         CHECK(m.handle != nullptr);
         CHECK(m.bounds.right > m.bounds.left && m.bounds.bottom > m.bounds.top);

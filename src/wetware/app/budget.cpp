@@ -1,5 +1,7 @@
 #include "app/budget.h"
 
+#include "app/frame_stats.h"
+
 #include <algorithm>
 
 namespace cx::wet {
@@ -17,18 +19,14 @@ bool Budget::add(double now, double ms)
     if (since_ < 0)
         since_ = now;
     ms_.push_back(ms);
-    if (now - since_ < kWindow)
+    if (now - since_ < kWindow || ms_.size() < kFewest)
         return false;
 
-    const auto middle = ms_.begin() + static_cast<std::ptrdiff_t>(ms_.size() / 2);
-    std::nth_element(ms_.begin(), middle, ms_.end());
-    const double median = *middle;
+    const double cost = spreadOf(ms_).p95;
     restart();
 
-    // Half the frames may cost twice as much each.
-    const double most = level_ == Level::Full ? kMs : 2 * kMs;
-    if (median > most && level_ != Level::Reduced) {
-        level_ = level_ == Level::Full ? Level::Half : Level::Reduced;
+    if (cost > kMs && level_ != Level::Half) {
+        level_ = static_cast<Level>(static_cast<int>(level_) + 1);
 
         // Falling back right after a try means that the try was too early.
         const bool failed = raised_ >= 0 && now - raised_ < 2 * kWindow + 1;
@@ -38,8 +36,8 @@ bool Budget::add(double now, double ms)
     }
 
     // Back only with room to spare, or it would go to and fro.
-    if (level_ != Level::Full && now >= better_ && median < .8 * (level_ == Level::Half ? kMs : 2 * kMs)) {
-        level_  = level_ == Level::Reduced ? Level::Half : Level::Full;
+    if (level_ != Level::Full && now >= better_ && cost < .8 * kMs) {
+        level_  = static_cast<Level>(static_cast<int>(level_) - 1);
         raised_ = now;
         better_ = now + wait_;
         return true;

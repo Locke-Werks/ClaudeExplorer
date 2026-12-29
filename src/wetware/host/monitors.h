@@ -2,8 +2,6 @@
 
 #include "host/desktop.h"
 
-#include <mutex>
-
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
@@ -22,28 +20,29 @@ struct Displays {
     // False while Windows is between two states, where a monitor has no device
     // path yet. Its id is then a makeshift one.
     bool complete = true;
+    // The rate at which Windows puts the desktop together, 0 when unknown.
+    double composed = 0;
 };
 
 // Reads everything. Takes many milliseconds while displays change, so never on
 // the thread that owns the windows.
 Displays readDisplays();
 
-// Scale, work area, HDR switch and SDR white level against a reading. None of
+// Scale, work area, refresh rate and SDR white level against a reading. None of
 // them announces itself to a program without a visible top-level window.
 bool stillTrue(const Displays& displays);
 
-// Tells when DXGI's view of the displays has gone stale. Any thread.
+// Tells when DXGI's view of the displays has gone stale, as after the HDR switch.
+// Not on the render thread: a new factory takes longer than a frame.
 class DisplayWatch {
 public:
     DisplayWatch();
 
-    // Looks at most once a second and says true once for each change.
+    // True once for each change.
     bool changed();
 
 private:
-    std::mutex                             mutex_;
     Microsoft::WRL::ComPtr<IDXGIFactory1> factory_;
-    ULONGLONG                              looked_ = 0;
 };
 
 } // namespace cx::wet

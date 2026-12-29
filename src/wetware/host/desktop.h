@@ -32,6 +32,7 @@ struct Monitor {
     LUID         adapter{};     // the adapter whose output owns it
     bool         hdr      = false;
     float        sdrWhite = 80;   // nits
+    double       refresh  = 60;   // times a second that it can show a new frame
 
     bool operator==(const Monitor& o) const;
 };
@@ -68,10 +69,12 @@ public:
     // The back buffer, FP16. Null when not bound.
     virtual ID3D11RenderTargetView* target() = 0;
 
-    // Shows the frame. The window becomes visible after its first one.
+    // Shows the frame, for at least so many refreshes of the display, 4 at most.
+    // The window becomes visible after its first one.
     // `Again`: attach or display changed, a complete new frame is wanted.
     enum class Shown { Ok, Again, DeviceLost };
-    virtual Shown present() = 0;
+    static constexpr int kMostRefreshes = 4;
+    virtual Shown present(int refreshes = 1) = 0;
 };
 
 class Desktop {
