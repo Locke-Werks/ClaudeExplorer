@@ -45,7 +45,7 @@ constexpr float kPitch  = .36f;   // the camera looks down on the city
 constexpr float kTurn   = .65f;   // the streets against the picture
 
 // The room there is for the camera, for a picture kWide wide.
-constexpr float kYaw = .032f, kNod = .014f, kMoveX = 70, kMoveY = 16, kMoveZ = 26;
+constexpr float kYaw = 0, kNod = 0, kMoveX = 50, kMoveY = 50, kMoveZ = 0;
 constexpr float kTilt = .07f;     // of a board at the edge of the picture
 
 constexpr float kNameSize = 24, kLineSize = 14.5f, kSignH = 60;
@@ -149,16 +149,20 @@ struct Tower {
     V3    foot;
     float h = 0, hw = 0, hd = 0;
     float cut[4] = {0, .2f, .55f, 1};   // where it steps back, from the roof down
+    // While it is built only what lies below `top` stands, and while it sinks what lies
+    // below `low` is in the ground.
+    float top = 0, low = 1;
 
     float girth(float f) const { return f < cut[1] ? .70f : f < cut[2] ? .85f : 1.f; }
     float corner() const { return hd / (hw + hd); }
-    V3    roof() const { return foot - V3{0, h, 0}; }
+    float high(float f) const { return h * (low - f); }   // above the ground
+    V3    roof() const { return foot - V3{0, std::max(0.f, high(top)), 0}; }
     // On the two walls that can be seen: `a` runs from the left edge over the near
     // corner to the right one, `f` from the roof to the foot.
     V3 wall(float a, float f, float g) const
     {
         const float w = hw * g, d = hd * g, split = corner();
-        const V3    k = foot - V3{0, h * (1 - f), 0} - kAlong * w - kAcross * d;
+        const V3    k = foot - V3{0, high(f), 0} - kAlong * w - kAcross * d;
         return a < split ? k + kAcross * (2 * d * (1 - a / split))
                          : k + kAlong * (2 * w * (a - split) / (1 - split));
     }
@@ -207,9 +211,9 @@ Outline outlineOf(const Tower& t, const View& v)
 // that they do not depend on the scale.
 enum { kFootX, kFootY, kHeight, kHalfW, kHalfD, kHue };
 
-Tower towerOf(const Place& p, const View& v, float W, float risen)
+Tower towerOf(const Place& p, const View& v, float W)
 {
-    return towerAt(p.key, v.onGround(p.v[kFootX] * W, p.v[kFootY] * W), p.v[kHeight] * W * risen,
+    return towerAt(p.key, v.onGround(p.v[kFootX] * W, p.v[kFootY] * W), p.v[kHeight] * W,
                    p.v[kHalfW] * W, p.v[kHalfD] * W);
 }
 
@@ -473,7 +477,8 @@ float raise(const Plan& p, const std::vector<const Session*>& who, const std::ve
             for (int d = 0; d < 41 && !ok; ++d) {
                 const float x = slots[k].first + (d % 2 ? 1.f : -1.f) * ((d + 1) / 2) * 24 * p.view.unit;
                 const Site  q = siteAt(p, s.key, x, slots[k].second, h, hw, hd, signs[order[k]]);
-                ok = q.o.body.x0 > -p.W / 2 + 16 && q.o.body.x1 < p.W / 2 - 16 &&
+                const float edge = p.W / 2 - 14 - kMoveX * p.view.unit;
+                ok = q.o.body.x0 > -edge && q.o.body.x1 < edge &&
                      q.sign.y0 >= p.room.y0 && q.sign.y1 <= p.room.y1 && !meets(q.sign, p.stream, 0);
                 for (std::size_t j = 0; j < k && ok; ++j) {
                     const Site& o = out[order[j]];
@@ -650,7 +655,18 @@ void label(const Plan& p, const std::vector<Site>& sites, std::vector<Block> blo
     for (const Conflict& c : scene.conflicts) {
         const Site *a = site(c.a), *b = site(c.b);
         const Key   key = labelKey(scene, c);
-        if (!a || !b || out.panel(key))
+        if (out.panel(key))
+            continue;
+        // One of the two is on its way out: the name stays where it is until that is over.
+        const auto   leaves = [&](int i) { return scene.sessions[static_cast<std::size_t>(i)].life.goneMs != 0; };
+        const Place* stays  = p.task.previous ? p.task.previous->panel(key) : nullptr;
+        if (stays && (leaves(c.a) || leaves(c.b))) {
+            blocks.push_back({{stays->x - stays->hw, stays->y - stays->hh, stays->x + stays->hw,
+                               stays->y + stays->hh}, -1, true});
+            out.panels.push_back(*stays);
+            continue;
+        }
+        if (!a || !b)
             continue;
         Place q;
         q.key = key;
@@ -841,56 +857,310 @@ bool layout(LayoutTask& task, Layout& out)
 
 // ------------------------------------------------------------------ session
 
+float sq(float x) { return x * x; }
+
+// How a storey is lit: one state, or a blend of two while a change runs through the
+// tower.
+struct Lighting {
+    float light = 0;                        // of its neon
+    float power = 0;                        // what it throws on the city
+    float need = 0, await = 0, work = 0;    // which state it is
+};
+Lighting lightingOf(State q, float busy)
+{
+    switch (q) {
+    case State::Working: return {.85f, busy, 0, 0, 1};
+    case State::NeedsYou: return {.95f, .42f, 1, 0, 0};
+    case State::Awaiting: return {.48f, .30f, 0, 1, 0};
+    default: return {.22f, .16f, 0, 0, 0};
+    }
+}
+Lighting mix(const Lighting& a, const Lighting& b, float u)
+{
+    const auto m = [u](float x, float y) { return x + (y - x) * u; };
+    return {m(a.light, b.light), m(a.power, b.power), m(a.need, b.need), m(a.await, b.await),
+            m(a.work, b.work)};
+}
+
+// Light that runs through the storeys of a tower. `way` is 1 on the way down and -1 on
+// the way up: its tail is behind it.
+struct Band {
+    float at = 0, width = .05f, way = -1;
+    Col   c;
+};
+
+// Everything an event does to a tower goes storey by storey, `f` from the roof to the
+// foot as in Tower. Ages are in seconds, below 0 for what has not happened.
 struct Home {
     const Session* s     = nullptr;
     const Place*   place = nullptr;
     Tower          t;
     Outline        o;
-    float          there = 0;   // its presence
-    float          light = 0;   // how bright its neon is
+    float          there = 0;   // whether it stands at all
+    float          room  = 0;   // how far the city has made way for it
     float          power = 0;   // how much light it throws on the city
-    float          need = 0, await = 0, work = 0;   // which state it is in, blended
+    float          need = 0, work = 0;   // of the whole tower
     Col            hue;         // its own color
     Col            col;         // red while it needs you
-    std::int64_t   since = 0;   // its last call
+
+    enum class Turn { None, Up, Down };
+    Lighting before, after;
+    Turn     turn = Turn::None;   // which way the change runs
+    float    turned = 9;          // how far it has come, 1 is the other end
+
+    float born = -1, gone = -1, needs = -1, wake = -1, compact = -1;
+    float bornRoom = 1, goneRoom = 1, needsRoom = 1, wakeRoom = 1, compactRoom = 1;
+    float drained = 0;            // a message pulls the light up from the foot
+    float card = 1, sign = 1;     // its boards, its name
+    float flare = 0;              // of the sign on the roof
+    float beat = 0;               // of the red light
+    float lobby = 0;              // light at the foot
+    float roof = 0;               // light around the edge of the roof
+    std::vector<Band> bands;
+
+    float share(float f) const
+    {
+        switch (turn) {
+        case Turn::Up: return sat((turned * 1.1f - (1 - f)) / .07f);
+        case Turn::Down: return sat((turned * 1.15f - f) / .14f);
+        default: return 1;
+        }
+    }
+    Lighting at(float f) const { return mix(before, after, share(f)); }
+    // Whether there is power in a storey.
+    float on(float f) const
+    {
+        const float up = 1 - f;
+        float       k  = 1;
+        if (born >= 0)
+            k *= sat((1.25f * (born - 1.62f) / .5f - up) / .08f);
+        if (gone >= 0)
+            k *= sat((f - failed()) / .025f);
+        if (needs >= 0 && needs < 1)
+            k *= std::max(.03f, share(f));
+        if (drained > 0)
+            k *= 1 - drained * .8f * sat((drained * 1.05f - up) / .10f);
+        if (compact >= 1.5f)
+            k *= .10f + .90f * sat((1.25f * (compact - 1.55f) / 1.3f - up) / .10f);
+        return k;
+    }
+    // How far down the power has failed.
+    float failed() const { return 1.08f * std::pow(sat((gone - .28f) / 1.1f), 1.35f) - .03f; }
+    Col   glowAt(float f) const
+    {
+        Col c;
+        for (const Band& b : bands) {
+            const float d = (f - b.at) * b.way;   // above 0 is ahead of it
+            const float k = d > 0 ? std::exp(-sq(d / b.width)) : std::exp(d / (b.width * 3.2f));
+            if (k > .01f)
+                c = c + b.c * k;
+        }
+        return c;
+    }
 };
 
-// A value by state that changes over 900 ms.
-template <class F> float byState(const Frame& f, const Session& s, F value)
+constexpr float kBuildFrom = .30f, kBuildFor = 1.25f;
+constexpr int   kLifts = 8;
+// When a new tower is lifted by one more part. Each time sooner than the last.
+float liftAt(int k) { return kBuildFrom + kBuildFor * std::pow(static_cast<float>(k) / kLifts, .62f); }
+
+float ageOf(const Frame& f, std::int64_t atMs)
 {
-    const float u = ease(sinceSeen(f.scene, s.stateMs, f.now) / 900.f);
-    return value(s.before) + (value(s.state) - value(s.before)) * u;
+    return static_cast<float>(std::min<std::int64_t>(sinceSeen(f.scene, atMs, f.now), 1'000'000'000)) / 1000;
 }
 
-Home homeOf(const Frame& f, const View& v, const Session& s, const Place& p)
+Home homeOf(const Frame& f, const View& v, int index, const Place& p, const std::vector<Beat>& all)
 {
-    Home h;
+    const Session& s = f.scene.sessions[static_cast<std::size_t>(index)];
+    Home           h;
     h.s     = &s;
     h.place = &p;
-    h.there = presence(s.life, f.now);
-    h.t     = towerOf(p, v, f.W, std::max(h.there, .01f));
-    h.o     = outlineOf(towerOf(p, v, f.W, 1), v);
-
-    const float busy = .55f + .45f * std::min(1.f, s.calls.size() / 120.f);
-    h.need  = byState(f, s, [](State q) { return q == State::NeedsYou ? 1.f : 0.f; });
-    h.await = byState(f, s, [](State q) { return q == State::Awaiting ? 1.f : 0.f; });
-    h.work  = byState(f, s, [](State q) { return q == State::Working ? 1.f : 0.f; });
-    h.light = h.there * byState(f, s, [](State q) {
-        return q == State::Working    ? .85f
-               : q == State::NeedsYou ? .95f
-               : q == State::Awaiting ? .48f
-                                      : .22f;
-    });
-    h.power = h.there * byState(f, s, [&](State q) {
-        return q == State::Working    ? busy
-               : q == State::NeedsYou ? .42f
-               : q == State::Awaiting ? .30f
-                                      : .16f;
-    });
+    h.there = h.room = 1;
+    h.t     = towerOf(p, v, f.W);
+    h.o     = outlineOf(h.t, v);
     h.hue   = mix(kMagenta, kBlue, p.v[kHue]);
+    const Col hot = mix(h.hue, kPale, .45f);
+
+    const float busy  = .55f + .45f * std::min(1.f, s.calls.size() / 120.f);
+    const float since = ageOf(f, s.stateMs);
+    h.before = lightingOf(s.before, busy);
+    h.after  = lightingOf(s.state, busy);
+
+    const auto took = [](const Beat* b) { return b ? b->room : 1.f; };
+    if (s.state == State::NeedsYou) {
+        // One that has to wait for another big moment has not begun yet.
+        const Beat* b = newest(all, EventKind::SessionWaits, index);
+        h.needs       = b ? b->age : since < 2 ? -1 : 1e6f;
+        h.needsRoom   = took(b);
+        h.turn        = Home::Turn::Up;
+        h.turned      = h.needs < 0 ? 0 : h.needs > 9 ? 9 : 1.1f * ease((h.needs - .15f) / .75f);
+        if (h.needs > .15f && h.turned < 1)
+            h.bands.push_back({1 - h.turned, .035f, -1, kSignRed * (1.1f * h.needsRoom)});
+    } else if (s.before == State::NeedsYou && since < 4) {
+        const Beat* b = newest(all, EventKind::SessionWakes, index);
+        h.wake        = b ? b->age : since;
+        h.wakeRoom    = took(b);
+        h.needs       = 1e6f;
+        h.turn        = Home::Turn::Up;
+        h.turned      = 1.1f * out3(h.wake / 1.25f);
+        if (h.turned < 1.08f)
+            h.bands.push_back({1 - h.turned, .05f, -1, hot * (1.3f * h.wakeRoom)});
+    } else if (since < 4) {
+        // The day is over: somebody goes from floor to floor and turns down the light.
+        const bool rests = s.state != State::Working;
+        h.turn           = rests ? Home::Turn::Down : Home::Turn::Up;
+        h.turned         = 1.1f * ease(since / (rests ? 1.5f : .8f));
+        if (h.turned < 1.08f)
+            h.bands.push_back({rests ? h.turned : 1 - h.turned, .03f, rests ? 1.f : -1.f,
+                               h.hue * (rests ? .35f : .8f)});
+    }
+    if (h.needs >= .9f && h.wake < .3f) {
+        const float a = h.needs - .9f;
+        h.beat        = (hit(a, .03f, 3) + .85f * hit(a - .62f, .03f, 3)) * 1.3f * h.needsRoom;
+        if (a > 1.8f)
+            h.beat += .5f * hit(static_cast<float>(std::fmod(a > 1e5f ? f.t + h01(s.key) * 2.5 : a - 1.8, 2.5)),
+                                .22f, 1.5f);
+    }
+
+    if (const Beat* b = newest(all, EventKind::SessionAppears, index); b && b->age < 5) {
+        const float a = h.born = b->age;
+        h.bornRoom    = b->room;
+        h.room        = ease(a / .35f);
+        float up = 0;
+        for (int k = 0; k < kLifts; ++k) {
+            const float x = a - liftAt(k);
+            up += out3(x / .10f) / kLifts;
+        }
+        // The jolts are in the movement and the sparks. The light on the crown only swells:
+        // a flash for each lift would flicker in one place.
+        h.roof  = std::max(h.roof, (.22f + .23f * sat(a / 1.62f)) * ease((a - .2f) / .3f) *
+                                       (1 - ease((a - 1.62f) / .5f)) * b->room);
+        h.t.top = 1 - up;
+        if (up < 1 || a < 1.62f)
+            h.bands.push_back({h.t.top, .05f, -1, hot * (.45f + .55f * h.roof)});
+        h.lobby += 1.5f * hit(a, .05f, 2.2f) * b->room;
+        const float x = a - 1.62f;
+        if (x >= 0 && x < .6f)
+            h.bands.push_back({1 - x / .45f, .07f, -1, hot * (1.5f * b->room)});
+        // Its name comes last, and not at the first try.
+        const float y = a - 2.0f;
+        h.sign  = y < 0 ? 0 : y < .05f ? .8f : y < .13f ? .25f : 1;
+        h.flare = 1.1f * hit(y - .13f, .03f, 4) * b->room;
+        h.card  = sat((a - 2.3f) / .4f);
+    }
+    if (s.life.goneMs) {
+        const Beat* b = newest(all, EventKind::SessionEnds, index);
+        const float a = h.gone = std::max(0.f, static_cast<float>(f.now - s.life.goneMs) / 1000);
+        h.goneRoom    = took(b);
+        h.card        = 1 - sat(a / .38f);
+        h.sign        = a < .20f ? 1 : a < .27f ? .2f : a < .36f ? .9f : 0;
+        if (a > .28f && a < 1.45f)
+            h.bands.push_back({h.failed(), .02f, 1, hot * (.8f * h.goneRoom)});
+        h.lobby += 1.7f * hit(a - 1.4f, .03f, 5) * h.goneRoom;
+        h.t.low = 1 - ease((a - 1.5f) / 2.1f);
+        h.there = 1 - ease((a - 3.2f) / .5f);
+        h.room  = 1 - ease((a - 2.5f) / 1.4f);
+    }
+    if (const Beat* b = newest(all, EventKind::SessionCompacts, index); b && b->age < 5) {
+        const float a = h.compact = b->age;
+        h.compactRoom = b->room;
+        h.lobby += (.9f * ease(a / .7f) * (1 - ease((a - 1.5f) / .5f)) + hit(a - .75f, .04f, 5)) * b->room;
+        if (a >= 1.55f && a < 3)
+            h.bands.push_back({1 - (a - 1.55f) / 1.3f, .06f, -1, hot * (1.1f * b->room)});
+    }
+
+    // Calls strike the roof from below, results fall down the lift shaft.
+    for (const Beat& b : all) {
+        if (b.session != index || h.gone > .28f || (h.born >= 0 && h.born < 1.7f))
+            continue;
+        const float a = b.age - (b.agent >= 0 ? .18f : 0), k = b.room * b.flash;
+        if (b.kind == EventKind::CallStarts && a >= 0 && a < 1.2f) {
+            const float u = a / .22f;
+            if (u < 1.6f)
+                h.bands.push_back({1 - u, .06f, -1, hot * (.80f * k * (b.agent < 0 ? 1.f : .6f))});
+            h.flare += .55f * hit(a - .18f, .04f, 5) * k;
+            h.lobby += .5f * hit(a, .03f, 8) * k;
+        } else if (b.kind == EventKind::ResultArrives && a < .8f) {
+            h.lobby += .7f * hit(a - .4f, .03f, 7) * k;
+        } else if (b.kind == EventKind::AgentFinishes && b.age > 1.05f && b.age < 2.6f) {
+            // The craft has landed.
+            const float x = b.age - 1.05f;
+            h.roof = std::max(h.roof, 1.2f * hit(x, .04f, 2.6f) * b.room);
+            if (x < .7f)
+                h.bands.push_back({x / .5f, .05f, 1, hot * (.8f * b.room)});
+        } else if (b.kind == EventKind::AgentBorn && b.age < 1) {
+            h.roof = std::max(h.roof, .8f * hit(b.age, .06f, 4) * b.room);
+        }
+    }
+    h.flare = std::min(h.flare, 1.2f);
+    h.lobby = std::min(h.lobby, 2.f);
+
+    float power = 0;
+    for (const float x : {.1f, .5f, .9f}) {
+        const Lighting q = h.at(x);
+        const float    k = h.on(x) / 3;
+        power += q.power * k;
+        h.need += q.need / 3;
+        h.work += q.work / 3;
+    }
+    h.power = h.there * (power * h.t.low + .30f * h.lobby + (h.need > 0 ? .5f * h.beat : 0));
     h.col   = mix(h.hue, kBeacon, h.need);
-    h.since = sinceSeen(f.scene, s.lastCallMs, f.now);
     return h;
+}
+
+// Light that runs along the streets, away from the foot of a tower: around every block
+// and into every alley, so what it draws is the city and not a circle.
+struct Surge {
+    V3    at;
+    Col   c;
+    float age = 0, power = 1;
+
+    float front(float unit) const { return 2100 * unit * (1 - std::exp(-age * 1.15f)); }
+    float lightAt(V3 p, float unit) const
+    {
+        const V3    d    = p - at;
+        const float way  = std::fabs(d.x * kAlong.x + d.z * kAlong.z) + std::fabs(d.x * kAcross.x + d.z * kAcross.z);
+        const float x    = (front(unit) - way) / unit;   // above 0: it has passed
+        const float edge = x < 0 ? std::exp(-sq(x / 60)) : std::exp(-x / 260);
+        return power * edge * std::exp(-age * 1.5f);
+    }
+};
+constexpr std::size_t kMostSurges = 6;
+
+std::vector<Surge> surgesOf(const std::vector<Home>& homes, const std::vector<Beat>& all)
+{
+    std::vector<Surge> out;
+    const auto         add = [&](const Home& h, float age, float power, Col c) {
+        if (age >= 0 && age < 2.6f && power > .05f)
+            out.push_back({h.t.foot, c, age, power});
+    };
+    for (const Home& h : homes) {
+        if (!h.s)
+            continue;
+        const Col hot = mix(h.hue, kPale, .25f);
+        if (h.born >= 0) {
+            add(h, h.born, .5f * h.bornRoom, h.hue);
+            add(h, h.born - 1.62f, h.bornRoom, hot);
+        }
+        if (h.gone >= 0)
+            add(h, h.gone - 1.4f, .7f * h.goneRoom, h.hue);
+        if (h.needs >= .9f && h.wake < 0) {
+            add(h, h.needs - .9f, .9f * h.needsRoom, kBeacon);
+            add(h, h.needs - 1.52f, .7f * h.needsRoom, kBeacon);
+        }
+        if (h.wake >= 0)
+            add(h, h.wake, .8f * h.wakeRoom, hot);
+        if (h.compact >= 1.55f)
+            add(h, h.compact - 1.55f, .55f * h.compactRoom, h.hue);
+    }
+    for (const Beat& b : all)
+        if (b.kind == EventKind::MessageLands && homes[static_cast<std::size_t>(b.session)].s)
+            add(homes[static_cast<std::size_t>(b.session)], b.age, 1.1f * b.room, kComet);
+    const auto left = [](const Surge& q) { return q.power * std::exp(-q.age * 1.5f); };
+    std::stable_sort(out.begin(), out.end(), [&](const Surge& a, const Surge& b) { return left(a) > left(b); });
+    if (out.size() > kMostSurges)
+        out.resize(kMostSurges);
+    return out;
 }
 
 // An upright box on the axes of the streets: two walls and the roof. `y0` is its
@@ -918,12 +1188,18 @@ struct Pen {
     V3    down(float d) const { return {0, mirror ? -d : d, 0}; }
     float light(float f) const
     {
-        return mirror ? .22f * std::exp(-(1 - f) * h.t.h / sink) : 1.f;
+        return mirror ? .22f * std::exp(-h.t.high(f) / sink) : 1.f;
     }
-    void line(float a0, float f0, float a1, float f1, float girth, float w, Col c, float dash = 0) const
+    // Only the part that stands above the ground and is built already.
+    void line(float a0, float f0, float a1, float f1, float girth, float w, Col c, float dash = 0,
+              float k0 = 1, float k1 = 1) const
     {
-        g.line(at(h.t.wall(a0, f0, girth)), at(h.t.wall(a1, f1, girth)), w, w, c, light(f0),
-               light(f1), dash);
+        if (f1 <= f0 ? f0 < h.t.top || f0 > h.t.low : f1 <= h.t.top || f0 >= h.t.low)
+            return;
+        f0 = std::max(f0, h.t.top);
+        f1 = std::min(std::max(f0, f1), h.t.low);
+        g.line(at(h.t.wall(a0, f0, girth)), at(h.t.wall(a1, f1, girth)), w, w, c, k0 * light(f0),
+               k1 * light(f1), dash);
     }
 };
 
@@ -967,9 +1243,17 @@ void windows(const Frame& f, const Pen& p, int& room)
         const float       at   = static_cast<float>(min - static_cast<double>(m)) * kStorey;
         if (at > .985f)
             break;
-        const float y     = std::max(at, .006f);
-        const float shine = p.light(y) * std::min(1.f, (.985f - y) / kStorey) * h.there;
-        if (shine < .012f)
+        // A compaction drops them through the floors, the lowest first.
+        const float y0    = std::max(at, .006f);
+        const float drop  = h.compact < 0 || h.compact > 1.55f ? 0 : in3((h.compact - .28f * (1 - y0)) / .45f);
+        const float y     = y0 + (.95f - y0) * drop;
+        if (y < t.top || y > t.low)
+            continue;
+        const Lighting q0    = h.at(y0);
+        const float    shine = p.light(y) * std::min(1.f, (.985f - y0) / kStorey) * h.there * (1 - sq(drop));
+        const float    power = shine * h.on(y0);
+        const Col      run   = h.glowAt(y) * (.8f * shine);
+        if (power < .012f && run.r + run.g + run.b < .03f)
             continue;
         const float girth = t.girth(y);
         for (std::size_t i = from; i < to; ++i) {
@@ -977,45 +1261,98 @@ void windows(const Frame& f, const Pen& p, int& room)
                 break;
             if (room-- <= 0)
                 return;
-            const Pane  a    = paneAt(t, m, static_cast<int>(i - from), static_cast<int>(to - from));
+            Pane        a    = paneAt(t, m, static_cast<int>(i - from), static_cast<int>(to - from));
             const float left = std::pow(std::clamp(1 - (f.now - v[i]) / 3'600'000.f, 0.f, 1.f), 2.2f);
-            const float seen = std::min(1e6f, static_cast<float>(sinceSeen(f.scene, v[i], f.now)));
-            const float hot  = std::max(0.f, 1 - seen / 2400);
+            const float seen = ageOf(f, v[i]);
+            // A new one is thrown open: at once, wider than it is, then it settles.
+            const float slam = seen < 4 ? hit(seen, .04f, 1.5f) : 0;
+            if (seen < .3f) {
+                const float wide = .9f * (a.a1 - a.a0) * (1 - out3(seen / .3f));
+                const float lo = a.a0 < t.corner() ? 0 : t.corner(), hi = a.a0 < t.corner() ? t.corner() : 1;
+                a = {std::max(lo, a.a0 - wide), std::min(hi, a.a1 + wide)};
+            }
 
-            const float lit = h.work * (.26f + .95f * left) + h.await * (.17f + .50f * left) +
-                              std::max(0.f, 1 - h.work - h.await - h.need) * (.10f + .25f * left);
+            const float lit = q0.work * (.26f + .95f * left) + q0.await * (.17f + .50f * left) +
+                              std::max(0.f, 1 - q0.work - q0.await - q0.need) * (.10f + .25f * left);
             Col c = mix(h.hue, kPale, .07f + .73f * left * left * left) *
-                        (lit + 2.6f * hot * hot * (1 - h.need)) +
-                    tired * (h.need * (.10f + .26f * left));
-            c = c * (shine * ease(seen / 260));
+                        (lit + 1.5f * slam * (1 - q0.need)) +
+                    tired * (q0.need * (.10f + .26f * left));
+            c = c * (power * sat(seen / .03f)) + run;
             const V3 q = t.wall(a.a0, y, girth), r = t.wall(a.a1, y, girth);
             p.g.quad(p.at(q), p.at(r) - p.at(q), p.down(t.h * kStorey * .66f), c, 1, 1, .7f, .7f, 0);
         }
     }
 }
 
-// The outline. Dashed while it waits for its background work.
-void neon(const Pen& p, float unit)
+// The outline. Dashed while it waits for its background work. In a working tower the gas
+// in the tubes is never quite still: light climbs in it.
+void neon(const Pen& p, double time, float unit)
 {
     const Home&  h = p.h;
     const Tower& t = h.t;
     const auto   both = [&](float a0, float f0, float a1, float f1, float girth, float w, float br) {
-        const Col c = h.col * (h.light * br);
-        if (h.await < .99f)
-            p.line(a0, f0, a1, f1, girth, w, c * (1 - h.await));
-        if (h.await > .01f) {
+        const float    f    = (f0 + f1) / 2;
+        const Lighting q    = h.at(f);
+        const float    hum  = static_cast<float>(std::fmod(time * 2.3 + h01(h.s->key + 5) * kTau, static_cast<double>(kTau)));
+        const float    wave = 1 + q.work * (.30f * std::sin(f * 21 + hum) + .10f * std::sin(f * 57 + 3 * hum));
+        const Col      run  = h.glowAt(f);
+        // A frame that is still being built is lit by nothing but the work on it.
+        const float bare = h.born >= 0 ? .22f * (1 - h.on(f)) : 0;
+        const Col   c    = mix(h.hue, kBeacon, q.need) *
+                          (h.there * br * (q.light * h.on(f) * wave * (1 + .30f * h.beat * q.need) + bare)) +
+                      run * (.9f * br);
+        if (c.r + c.g + c.b < .004f)
+            return;
+        if (q.await < .99f)
+            p.line(a0, f0, a1, f1, girth, w, c * (1 - q.await));
+        if (q.await > .01f) {
             const float L = len(t.wall(a1, f1, girth) - t.wall(a0, f0, girth));
-            p.line(a0, f0, a1, f1, girth, w, c * (h.await * 1.25f),
-                   std::max(2.f, std::round(L / (30 * unit))) - .5f);
+            p.line(a0, f0, a1, f1, girth, w, c * (q.await * 1.25f), std::max(1.f, std::round(L / (30 * unit))));
         }
     };
     const float split = t.corner();
     for (int z = 0; z < 3; ++z) {
-        const float g = t.girth(t.cut[z] + .001f);
-        both(0, t.cut[z], 0, t.cut[z + 1], g, 2.2f * unit, .8f);
-        both(1, t.cut[z], 1, t.cut[z + 1], g, 2.2f * unit, .8f);
+        const float g = t.girth(t.cut[z] + .001f), d = t.cut[z + 1] - t.cut[z];
+        const int   n = std::max(2, static_cast<int>(d * 18));
+        for (int k = 0; k < n; ++k) {
+            const float f0 = t.cut[z] + d * k / n, f1 = t.cut[z] + d * (k + 1) / n;
+            both(0, f0, 0, f1, g, 2.2f * unit, .8f);
+            both(1, f0, 1, f1, g, 2.2f * unit, .8f);
+        }
         both(0, t.cut[z], split, t.cut[z], g, 2.6f * unit, 1);
         both(split, t.cut[z], 1, t.cut[z], g, 2.6f * unit, 1);
+    }
+    // The edge that is highest right now.
+    if (t.top > .005f && t.top < 1) {
+        const float g = t.girth(t.top);
+        const Col   c = h.glowAt(t.top) * .9f;
+        p.line(0, t.top, split, t.top, g, 3 * unit, c);
+        p.line(split, t.top, 1, t.top, g, 3 * unit, c);
+    }
+}
+
+// All its windows have come down to the lobby: some storeys full of light, until they
+// go up again.
+void gathered(const Pen& p)
+{
+    const Home& h = p.h;
+    if (h.compact < 0 || h.compact > 2.1f)
+        return;
+    const Tower&  t    = h.t;
+    const float   full = ease((h.compact - .25f) / .5f) * (1 - ease((h.compact - 1.55f) / .5f)) * h.compactRoom;
+    const Col     c    = mix(h.hue, kPale, .32f) * (.85f * full * h.there);
+    constexpr int kFloors = 11, kAcrossEach = 7;
+    const float   split = t.corner();
+    for (int k = 0; k < kFloors; ++k) {
+        const float f = .985f - (k + 1) * kStorey * 1.25f, tremble = .75f + .25f * std::sin(h.compact * 40 + k * 2.1f);
+        for (int side = 0; side < 2; ++side) {
+            const float a0 = side ? split : 0, d = (side ? 1 - split : split) / kAcrossEach;
+            for (int i = 0; i < kAcrossEach; ++i) {
+                const V3 q = p.at(t.wall(a0 + d * (i + .12f), f)), r = p.at(t.wall(a0 + d * (i + .88f), f));
+                p.g.quad(q, r - q, p.down(t.h * kStorey * .9f),
+                         c * (tremble * p.light(f) * (1 - .09f * k)), .7f, .7f, 1, 1, 0);
+            }
+        }
     }
 }
 
@@ -1034,6 +1371,11 @@ void contextBar(const Pen& p, float unit)
     for (int z = 0; z < 3; ++z) {
         const float g    = t.girth(t.cut[z] + .001f);
         const auto  part = [&](float f0, float f1, Col k) {
+            f0 = std::max(f0, t.top);
+            f1 = std::min(f1, t.low);
+            if (f1 <= f0)
+                return;
+            k = k * std::max(h.born >= 0 || h.gone >= 0 ? 0.f : .25f, h.on((f0 + f1) / 2));
             p.g.line(p.at(t.wall(t.corner(), f0, g) + out), p.at(t.wall(t.corner(), f1, g) + out), w,
                      w, k, p.light(f0), p.light(f1));
         };
@@ -1045,48 +1387,224 @@ void contextBar(const Pen& p, float unit)
 
 // ------------------------------------------------------------------- events
 
-// A call sends a band of light up the tower.
-void scanBand(const Pen& p, float unit)
+// The light that runs through the tower washes over its walls as well.
+void washes(const Pen& p, float unit)
 {
-    constexpr float kMs = 1500;
-    const Home&     h   = p.h;
-    if (h.since >= kMs)
-        return;
-    const Tower& t  = h.t;
-    const float  u  = h.since / kMs, f = 1 - ease(u);
-    const float  g  = t.girth(f) * 1.02f;
-    const Col    c  = mix(h.col, kPale, .5f) * (1.7f * (1 - u * u) * p.light(f) * h.there);
-    const V3     th = p.down(std::min(.10f, 1 - f) * t.h);
-    const V3 a = p.at(t.wall(0, f, g)), b = p.at(t.wall(t.corner(), f, g)), d = p.at(t.wall(1, f, g));
-    p.g.quad(a, b - a, th, c, .6f, .6f, 0, 0, 0);
-    p.g.quad(b, d - b, th, c, .6f, .6f, 0, 0, 0);
-    p.g.line(a, b, 4 * unit, 4 * unit, c * 1.4f);
-    p.g.line(b, d, 4 * unit, 4 * unit, c * 1.4f);
+    const Home&  h = p.h;
+    const Tower& t = h.t;
+    for (const Band& b : h.bands) {
+        const float f = b.at, tail = b.width * 2.4f * b.way;
+        if (f < t.top || f > t.low || f < 0 || f > 1)
+            continue;
+        const float end = std::clamp(f - tail, t.top, t.low), g = t.girth(f) * 1.01f, k = p.light(f) * h.there;
+        const V3    th  = p.down((end - f) * t.h);
+        const V3 a = p.at(t.wall(0, f, g)), m = p.at(t.wall(t.corner(), f, g)), d = p.at(t.wall(1, f, g));
+        p.g.quad(a, m - a, th, b.c * (.22f * k), 1, 1, 0, 0, 0);
+        p.g.quad(m, d - m, th, b.c * (.22f * k), 1, 1, 0, 0, 0);
+        p.g.line(a, m, 2.6f * unit, 2.6f * unit, b.c * (1.1f * k));
+        p.g.line(m, d, 2.6f * unit, 2.6f * unit, b.c * (1.1f * k));
+    }
 }
 
-// Red light on the roof and a column of it into the sky.
-void beacon(Frame& f, const Home& h, float unit)
+// Many small lights thrown off one place, falling back to the street.
+void sparks(Canvas& g, V3 at, V3 spreadX, V3 spreadY, V3 velocity, float outward, int count, float life,
+            float age, Col c, Key seed, float unit)
 {
-    if (h.need < .01f)
+    Emitter e;
+    e.at       = at;
+    e.spreadX  = spreadX;
+    e.spreadY  = spreadY;
+    e.ball     = 4 * unit;
+    e.velocity = velocity * unit;
+    e.outward  = outward * unit;
+    e.drag     = 2;
+    e.gravity  = kY * (620 * unit);
+    e.count    = count;
+    e.life     = life;
+    e.vary     = .6f;
+    e.age      = age;
+    e.size     = 2.1f * unit;
+    e.sizeEnd  = .8f * unit;
+    e.stretch  = .045f;
+    e.color    = mix(c, kPale, .5f) * 1.5f;
+    e.colorEnd = c * .5f;
+    e.seed     = seed;
+    g.emit(e);
+}
+
+// Red light on the roof and a column of it into the clouds. When the wait is over it
+// breaks off at the roof and is gone upward.
+void beacon(Frame& f, const View& v, const Home& h)
+{
+    if (h.needs < .9f || h.wake > .5f)
         return;
-    const float beat  = static_cast<float>(std::fmod(f.t * 2.2, static_cast<double>(kTau)));
-    const float pulse = (.72f + .28f * std::sin(beat + h01(h.s->key) * kTau)) * h.need * h.there;
-    const V3    top   = h.t.roof(), sky = top - V3{0, 1250 * unit, 0};
-    f.g.line(top, sky, 12 * unit, 20 * unit, kBeacon * (.85f * pulse), 1, 0);
+    const float unit  = v.unit;
+    const float a     = h.needs - .9f;
+    const float pulse = (.58f + .42f * std::min(h.beat, 1.4f)) * h.there * (h.wake < 0 ? 1.f : 1.25f - 2 * h.wake);
+    const float from  = h.wake < 0 ? 0 : in3(h.wake / .5f), to = out3(a / .11f);
+    const V3    top = h.t.roof(), all = V3{0, -1250 * unit, 0};
+    // Thin behind the command stream, or nobody could read it.
+    const V3    pt = v.pix(top), pe = v.pix(top + all);
+    const float below = -f.H / 2 + LayoutTask::kStreamH * f.layout.ui / f.layout.scale + 70 * unit;
+    const bool  behind = pt.x < f.W * .14f && pe.y < below;
+    const float cut    = behind ? sat((pt.y - below) / std::max(1.f, pt.y - pe.y)) : 1.f;
+    const auto  column = [&](float w0, float w1, Col c) {
+        const auto part = [&](float u0, float u1, float k0, float k1) {
+            u0 = std::max(u0, from);
+            u1 = std::min(u1, to);
+            if (u1 > u0)
+                f.g.line(top + all * u0, top + all * u1, w0 + (w1 - w0) * u0, w0 + (w1 - w0) * u1, c, k0, k1);
+        };
+        if (cut >= 1) {
+            part(0, 1, 1, 0);
+        } else {
+            part(0, cut, 1, .16f);
+            part(cut, 1, .16f, 0);
+        }
+    };
+    column(9 * unit, 17 * unit, kBeacon * (.85f * pulse));
     // Many thin layers, so that no edge of them shows.
-    constexpr int kLayers = 26;
+    constexpr int kLayers = 20;
     for (int e = 1; e <= kLayers; ++e) {
-        const float x = static_cast<float>(e) / kLayers;
-        const float w = (14 + 150 * x * x) * unit;
-        f.g.line(top, sky, w, w * 1.7f, kBeacon * (.030f * (1 - .55f * x) * pulse), 1, 0);
+        const float x = static_cast<float>(e) / kLayers, w = (14 + 130 * x * x) * unit;
+        column(w, w * 1.7f, kBeacon * (.032f * (1 - .55f * x) * pulse));
     }
-    f.g.glow(top, 190 * unit, kBeacon * (.55f * pulse), 3, .62f);
-    f.g.glow(top, 46 * unit, kSignRed * (2.2f * pulse), 2);
+    if (h.wake >= 0)
+        return;
+    f.g.glow(top, (170 + 60 * h.beat) * unit, kBeacon * (.55f * pulse), 3, .62f);
+    f.g.glow(top, 34 * unit, kSignRed * (1.6f * pulse), 2);
+    // Drops that boil off in the light.
+    Emitter e;
+    e.at       = top + all * .28f;
+    e.spreadX  = kX * (22 * unit);
+    e.spreadY  = all * .28f;
+    e.velocity = kY * (-170 * unit);
+    e.count    = 150;
+    e.life     = 1.5f;
+    e.wander   = 16 * unit;
+    e.size     = 1.9f * unit;
+    e.color    = kSignRed * (.7f * pulse);
+    e.colorEnd = kBeacon * (.2f * pulse);
+    e.seed     = h.s->key + 90;
+    f.g.emit(e);
+    for (int k = 0; k < 2; ++k)
+        f.g.shock({top, a - .62f * k, (12 - 3.f * k) * h.needsRoom, 1500, 140, 2});
+}
+
+// What the big moments throw into the air around a tower.
+void debris(Frame& f, const View& v, const Home& h)
+{
+    Canvas&      g    = f.g;
+    const Tower& t    = h.t;
+    const float  unit = v.unit;
+    const Col    hot  = mix(h.hue, kPale, .4f);
+    const Key    key  = h.s->key;
+    const V3     foot{t.foot.x, v.ground - 6 * unit, t.foot.z};
+    const V3     sideX = kAlong * (t.hw * 1.2f), sideZ = kAcross * (t.hd * 1.2f);
+    if (h.born >= 0 && h.born < 4) {
+        const float a = h.born, room = h.bornRoom;
+        // The ground breaks open, and light stands in the gap.
+        const float gap = hit(a, .08f, 1.7f) * room;
+        if (gap > .02f) {
+            const V3 near = foot - sideX - sideZ, up{0, -260 * unit * out3(a / .25f), 0};
+            g.quad(near, sideX * 2, up, h.hue * (.55f * gap), 1, 1, 0, 0, 0);
+            g.quad(near, sideZ * 2, up, h.hue * (.55f * gap), 1, 1, 0, 0, 0);
+        }
+        sparks(g, foot, sideX, sideZ, {0, -520, 0}, 90, static_cast<int>(240 * room), 1.3f, a, h.hue, key + 1, unit);
+        g.shock({foot, a, 7 * room, 900, 110, 2.6f});
+        for (int k = 0; k < kLifts; ++k) {
+            const float x = a - liftAt(k);
+            if (x < 0 || x > .8f)
+                continue;
+            const float f0 = 1 - (k + 1.f) / kLifts, w = t.girth(f0);
+            const V3    at = t.foot - V3{0, t.high(std::max(f0, t.top)), 0};
+            sparks(g, at, kAlong * (t.hw * w), kAcross * (t.hd * w), {0, -60, 0}, 200,
+                   static_cast<int>(46 * room), .8f, x, hot, key + 10 + static_cast<Key>(k), unit);
+            if (x < .3f)
+                g.shock({at, x, 3.5f * room, 1100, 80, 6});
+        }
+        if (a >= 1.62f)
+            g.shock({t.roof(), a - 1.62f, 13 * room, 1500, 150, 1.8f});
+    }
+    if (h.gone > .28f && h.gone < 4) {
+        const float a = h.gone, room = h.goneRoom;
+        // Fuses blow on the way down.
+        for (int k = 0; k < 6; ++k) {
+            const float at = (k + .5f) / 6, x = a - (.28f + 1.1f * std::pow((at + .03f) / 1.08f, 1 / 1.35f));
+            sparks(g, t.wall(h01(key + 40 + static_cast<Key>(k)), std::min(at, t.low)), {}, {}, {0, -40, 0}, 190,
+                   static_cast<int>(26 * room), .9f, x, hot, key + 40 + static_cast<Key>(k), unit);
+        }
+        if (a >= 1.4f) {
+            g.shock({foot, a - 1.4f, 11 * room, 1200, 130, 2});
+            sparks(g, foot, sideX, sideZ, {0, -330, 0}, 260, static_cast<int>(180 * room), 1.3f, a - 1.4f, h.hue,
+                   key + 60, unit);
+            // It goes down in a cloud of its own dust.
+            Emitter e;
+            e.at       = foot;
+            e.spreadX  = sideX * 1.5f;
+            e.spreadY  = sideZ * 1.5f;
+            e.velocity = kY * (-90 * unit);
+            e.outward  = 90 * unit;
+            e.drag     = .9f;
+            e.wander   = 60 * unit;
+            e.count    = 46;
+            e.life     = 2.6f;
+            e.age      = a - 1.4f;
+            e.stagger  = .9f;
+            e.size     = 55 * unit;
+            e.sizeEnd  = 130 * unit;
+            e.color    = mix(h.hue, kPale, .15f) * .018f;
+            e.colorEnd = Col{.0035f, .0018f, .0065f};
+            e.seed     = key + 61;
+            g.emit(e);
+        }
+    }
+    if (h.wake >= 0 && h.wake < 1.6f) {
+        g.shock({t.roof(), h.wake, 9 * h.wakeRoom, 1400, 130, 2.2f});
+        sparks(g, t.roof(), kAlong * (t.hw * .5f), kAcross * (t.hd * .5f), {0, -260, 0}, 260,
+               static_cast<int>(150 * h.wakeRoom), 1.4f, h.wake, mix(kSignRed, h.hue, sat(h.wake)), key + 70, unit);
+    }
+    if (h.compact >= .75f && h.compact < 4) {
+        g.shock({foot, h.compact - .75f, 8 * h.compactRoom, 1000, 110, 2.6f});
+        g.shock({foot, h.compact - 1.55f, 7 * h.compactRoom, 700, 160, 1.8f});
+        sparks(g, foot, sideX, sideZ, {0, -160, 0}, 300, static_cast<int>(120 * h.compactRoom), .9f,
+               h.compact - .75f, h.hue, key + 80, unit);
+    }
+}
+
+// Calls and results of this session: glass from the window, and the lift.
+void work(Frame& f, const Pen& p, int index, const std::vector<Beat>& all, float unit)
+{
+    const Home&  h = p.h;
+    const Tower& t = h.t;
+    if (h.gone > .28f || (h.born >= 0 && h.born < 1.7f))
+        return;
+    constexpr float kShaft = .73f, kFall = .4f;
+    int             fronts = 0;
+    for (auto b = all.rbegin(); b != all.rend(); ++b) {
+        if (b->session != index || b->age > 1.2f)
+            continue;
+        const Col hot = mix(h.hue, kPale, .55f) * b->room;
+        if (b->kind == EventKind::ResultArrives && b->age < kFall + .06f) {
+            const float at = .02f + .96f * in3(std::sqrt(sat(b->age / kFall)));
+            for (int z = 0; z < 3; ++z)
+                p.line(kShaft, std::max(t.cut[z], at - .16f), kShaft, std::min(t.cut[z + 1], at),
+                       t.girth(t.cut[z] + .001f), 3.4f * unit, hot, 0, .1f, 1);
+            if (!p.mirror)
+                p.g.glow(t.wall(kShaft, std::min(at, 1.f)), 20 * unit, hot * 1.1f, 2);
+        } else if (!p.mirror && b->kind == EventKind::CallStarts && b->agent < 0) {
+            const V3 at = t.wall(.15f + .7f * h01(b->subject), .02f);
+            sparks(p.g, at, {}, {}, {0, -120, -160}, 210, static_cast<int>(34 * b->room), .7f, b->age, h.hue,
+                   b->subject, unit);
+            if (b->front && fronts++ < 2)
+                f.g.shock({t.roof(), b->age - .18f, 5 * b->room, 1000, 70, 5, true});
+        }
+    }
 }
 
 // -------------------------------------------------------------------- tower
 
-void tower(Frame& f, const View& v, const Home& h)
+void tower(Frame& f, const View& v, const Home& h, int index, const std::vector<Beat>& all)
 {
     Canvas&      g  = f.g;
     const Tower& t  = h.t;
@@ -1094,19 +1612,21 @@ void tower(Frame& f, const View& v, const Home& h)
     const Col    wl = (kNight * .55f + h.col * (.0085f * pw)) * on;
     const Col    wr = (kNight * .9f + h.col * (.0036f * pw)) * on;
     const Col    rf = (kNight * 2.2f + h.col * (.014f * pw)) * on;
-    const auto   y  = [&](float a) { return v.ground - t.h * (1 - a); };
+    const auto   y  = [&](float a) { return v.ground - t.high(a); };
 
     // The base it stands on.
-    const float bw = t.hw * 1.22f, bd = t.hd * 1.22f, bh = std::min(26 * u, t.h * .2f);
+    const float bw = t.hw * 1.22f, bd = t.hd * 1.22f, bh = std::min(26 * u, t.h * .2f) * t.low * h.room;
+    const Col   rim = h.col * (.8f * pw) + mix(h.col, kPale, .3f) * (.55f * h.lobby * on);
     block(g, t.foot, bw, bd, v.ground, v.ground - bh, wl * 1.4f, wr * 1.4f, rf, 2.2f, 1, on);
     const V3 near = t.foot - kAlong * bw - kAcross * bd - V3{0, bh, 0};
-    g.line(near, near + kAlong * (2 * bw), 2 * u, 2 * u, h.col * (.8f * pw));
-    g.line(near, near + kAcross * (2 * bd), 2 * u, 2 * u, h.col * (.8f * pw));
+    g.line(near, near + kAlong * (2 * bw), 2 * u, 2 * u, rim);
+    g.line(near, near + kAcross * (2 * bd), 2 * u, 2 * u, rim);
 
     for (int z = 2; z >= 0; --z) {
         const float k = t.girth(t.cut[z] + .001f);
-        block(g, t.foot, t.hw * k, t.hd * k, y(t.cut[z + 1]), y(t.cut[z]), wl, wr, rf, 1 + z * .8f,
-              .7f + z * .8f, on);
+        const float f0 = std::max(t.cut[z], t.top), f1 = std::min(t.cut[z + 1], t.low);
+        if (f1 > f0)
+            block(g, t.foot, t.hw * k, t.hd * k, y(f1), y(f0), wl, wr, rf, 1 + z * .8f, .7f + z * .8f, on);
     }
 
     // Bare concrete: ribs and the seams between storeys.
@@ -1122,33 +1642,50 @@ void tower(Frame& f, const View& v, const Home& h)
         if (a > .99f)
             break;
         const float k = t.girth(a);
-        pen.line(0, a, t.corner(), a, k, 1.1f * u, seam);
-        pen.line(t.corner(), a, 1, a, k, 1.1f * u, seam);
+        const Col   c = seam + h.glowAt(a) * (.34f * on);
+        pen.line(0, a, t.corner(), a, k, 1.1f * u, c);
+        pen.line(t.corner(), a, 1, a, k, 1.1f * u, c);
     }
 
     int room = static_cast<int>(h.s->calls.size());
     windows(f, pen, room);
-    neon(pen, u);
+    gathered(pen);
+    washes(pen, u);
+    neon(pen, f.t, u);
     contextBar(pen, u);
-    scanBand(pen, u);
+    work(f, pen, index, all, u);
 
-    const V3 top = t.roof();
-    for (int z = 0; z < 2; ++z) {
-        const V3 m = top + kAlong * (t.hw * (z ? .42f : -.35f)) + kAcross * (t.hd * (z ? -.2f : .3f));
-        g.line(m, m - V3{0, 44 * u * on, 0}, 3 * u, 1.5f * u, (kNight * 6 + h.col * .08f) * on);
+    if (t.low > .05f) {
+        const V3    top = t.roof();
+        const float w = t.girth(t.top);
+        for (int z = 0; z < 2; ++z) {
+            const V3 m = top + kAlong * (t.hw * (z ? .42f : -.35f)) + kAcross * (t.hd * (z ? -.2f : .3f));
+            g.line(m, m - V3{0, 44 * u * h.room * t.low, 0}, 3 * u, 1.5f * u, (kNight * 6 + h.col * .08f) * on);
+        }
+        // Light runs around its edge where a craft came down.
+        if (h.roof > .02f) {
+            const V3  p0 = top - kAlong * (t.hw * w) - kAcross * (t.hd * w), a = kAlong * (2 * t.hw * w), b = kAcross * (2 * t.hd * w);
+            const Col c = mix(h.hue, kPale, .5f) * (1.2f * h.roof * on);
+            const float r = std::clamp(1.6f * h.roof, 0.f, 1.f);
+            g.quad(p0, a, b, mix(h.hue, kPale, .3f) * (.30f * h.roof * on), 1, 1, 1, 1, 0);
+            for (const auto& [from, way] : {std::pair{p0, a}, {p0 + a, b}, {p0 + a + b, a * -1.f}, {p0 + b, b * -1.f}})
+                g.line(from, from + way, 3.4f * u, 3.4f * u, c, 1, r);
+        }
+        if (h.work > .01f)
+            g.glow(top, 150 * u, h.col * (.20f * pw * h.work * (1 + 1.5f * h.flare)), 2.4f, .5f);
     }
-    if (h.work > .01f)
-        g.glow(top, 150 * u, h.col * (.20f * pw * h.work), 2.4f, .5f);
-    beacon(f, h, u);
+    beacon(f, v, h);
+    debris(f, v, h);
 }
 
 void reflection(Frame& f, const View& v, const Home& h, int& room)
 {
     const Pen pen{f.g, h, v.ground, 300 * v.unit, true};
     windows(f, pen, room);
-    neon(pen, v.unit);
+    gathered(pen);
+    washes(pen, v.unit);
+    neon(pen, f.t, v.unit);
     contextBar(pen, v.unit);
-    scanBand(pen, v.unit);
 }
 
 // --------------------------------------------------------------- atmosphere
@@ -1201,7 +1738,7 @@ float clearance(const std::vector<Home>& homes, V3 p, float lot, float unit)
                                      d.z - w - lot * 1.2f});
         const float free = ease(away / (60 * unit));
         const float near = .7f + .3f * ease((std::hypot(d.x, d.z) - 280 * unit) / (100 * unit));
-        high *= 1 - (1 - free * near) * h.there;
+        high *= 1 - (1 - free * near) * h.room;
         if (high < .01f)
             return 0;
     }
@@ -1225,19 +1762,27 @@ struct Building {
     float hw = 0, hd = 0, h = 0;
 };
 
-void building(Canvas& g, const View& v, const std::vector<Home>& homes, const Building& b)
+void building(Canvas& g, const View& v, const std::vector<Home>& homes, const std::vector<Surge>& surges,
+              const Building& b)
 {
     const Col   l   = litAt(homes, b.p, v.unit);
     const float far = std::clamp((b.p.z / v.unit - 300) / 6500, 0.f, 1.f);
     const Col   fog = Col{.0105f, .0024f, .0165f} * (far * .85f);
-    block(g, b.p, b.hw, b.hd, v.ground, v.ground - b.h, kNight * .45f + l * .075f + fog,
-          kNight * .8f + l * .045f + fog * 1.15f, kNight * 1.5f + l * .005f + fog * 1.3f, 1.7f,
+    Col         run;
+    for (const Surge& s : surges)
+        if (const float k = s.lightAt(b.p, v.unit); k > .01f)
+            run = run + s.c * k;
+    block(g, b.p, b.hw, b.hd, v.ground, v.ground - b.h, kNight * .55f + l * .075f + fog + run * .11f,
+          kNight * 1.0f + l * .045f + fog * 1.15f + run * .07f, kNight * 1.7f + l * .005f + fog * 1.3f, 1.7f,
           .13f + .87f * far, 1);
     if (b.p.z < 1500 * v.unit) {
-        const V3  f = b.p - kAlong * b.hw - kAcross * b.hd - V3{0, b.h, 0};
-        const Col c = kNight * 2.6f + l * .05f;
-        g.line(f, f + kAlong * (2 * b.hw), v.unit, v.unit, c);
-        g.line(f, f + kAcross * (2 * b.hd), v.unit, v.unit, c);
+        const V3    f = b.p - kAlong * b.hw - kAcross * b.hd - V3{0, b.h, 0};
+        const Col   c = kNight * 3.4f + l * .05f + run * .75f;
+        const float w = v.unit * (1 + std::min(1.2f, 2 * (run.r + run.g + run.b)));
+        g.line(f, f + kAlong * (2 * b.hw), w, w, c);
+        g.line(f, f + kAcross * (2 * b.hd), w, w, c);
+        if (run.r + run.g + run.b > .05f)
+            g.line(f, f + V3{0, b.h, 0}, w, w, run * .6f, 1, .3f);
     }
 }
 
@@ -1248,42 +1793,132 @@ struct Smog {
 };
 Smog smogOf(const Frame& f, const View& v, const Home& h, int k)
 {
-    const float a = static_cast<float>(std::fmod(f.t * .05, static_cast<double>(kTau)));
-    const float x = (k - 1) * 260.f + 50 * std::sin(a + h01(h.s->key + k * 17) * kTau);
+    const float a = static_cast<float>(std::fmod(f.t * .31, static_cast<double>(kTau)));
+    const float x = (k - 1) * 260.f + 170 * std::sin(a + h01(h.s->key + k * 17) * kTau);
     Smog        s;
-    s.p   = h.t.foot + V3{x, -20, 170.f + 90 * k} * v.unit;
-    s.c   = h.col * (.017f * h.power) + Col{.0016f, .0010f, .0042f} * h.there;
+    s.p   = V3{h.t.foot.x, v.ground, h.t.foot.z} + V3{x, -20, 170.f + 90 * k} * v.unit;
+    s.c   = h.col * (.017f * h.power + .020f * h.beat * h.need) + Col{.0016f, .0010f, .0042f} * h.there;
     s.c.a = .38f * h.there;
     return s;
 }
 
-// Mist over the streets, there without any session as well.
-constexpr int kMist = 7;
+// Mist over the streets, there without any session as well. It drifts across and comes
+// in again on the other side, where nobody sees it start.
+constexpr int kMist = 9;
 Smog mistOf(const Frame& f, const View& v, int k)
 {
-    const float a = static_cast<float>(std::fmod(f.t * .021 + h01(k + 40) * kTau, static_cast<double>(kTau)));
-    Smog        s;
-    s.p   = V3{(k - (kMist - 1) / 2.f) * 520 + 130 * std::sin(a), 0, 350.f + 1500 * h01(k + 90)} * v.unit;
-    s.p.y = v.ground - 40 * v.unit;
-    s.c   = Col{.0062f, .0022f, .0150f} * (.8f + .3f * std::cos(a * 2));
-    s.c.a = .30f;
+    constexpr double kLap = 5600;
+    const auto       x = static_cast<float>(std::fmod(k * kLap / kMist + f.t * (48 + 26 * h01(k + 11)), kLap) - kLap / 2);
+    Smog             s;
+    s.p   = V3{x, 0, 200.f + 1700 * h01(k + 90)} * v.unit;
+    s.p.y = v.ground - (40 + 60 * h01(k + 60)) * v.unit;
+    const float in = ease((2800 - std::fabs(x)) / 700);
+    s.c   = Col{.0070f, .0024f, .0165f} * in;
+    s.c.a = .26f * in;
     return s;
 }
 
 void camera(Frame& f)
 {
-    Style& st     = f.style;
+    const float unit = f.layout.W / kWide;
+    const auto  a    = static_cast<float>(std::fmod(f.t / 25, 1.0)) * kTau;
+    const V3    at   = toWorld(V3{kMoveX * std::sin(a), kMoveY * std::cos(a), 0} * unit);
+    Style&      st   = f.style;
     st            = {};
-    st.dist       = kDist * f.layout.W / kWide;
-    st.yaw        = .010f * static_cast<float>(std::sin(f.t * .05));
-    st.pitch      = kPitch + .003f * static_cast<float>(std::sin(f.t * .037 + 1));
+    st.dist       = kDist * unit;
+    st.pitch      = kPitch;
+    st.camX       = at.x;
+    st.camY       = at.y;
+    st.camZ       = at.z;
     st.fogLen     = 1e6f;
     st.blur       = 0;
-    st.haze0      = {.0014f, .0013f, .0062f};
-    st.haze1      = {.0165f, .0026f, .0230f};
+    st.haze0      = {.0016f, .0014f, .0068f};
+    st.haze1      = {.0180f, .0030f, .0250f};
     st.bloom      = .20f;
     st.aberration = .002f;
-    st.vignette   = .62f;
+    st.vignette   = .58f;
+}
+
+// Rain and torn smog in one slice of the city, between the towers in front of it and
+// those behind. Both take their light from the sessions.
+struct Slice {
+    float z, deep, wide;
+};
+constexpr Slice kSlices[] = {{1500, 500, 2300}, {650, 350, 1750}, {0, 300, 1350}, {-620, 260, 950}};
+
+void air(Canvas& g, const View& v, int k)
+{
+    const Slice& s = kSlices[k];
+    const float  u = v.unit;
+    const V3     mid{0, v.ground - 640 * u, s.z * u};
+    Emitter      e;
+    e.at       = mid - V3{0, 330 * u, 0};
+    e.spreadX  = kX * (s.wide * u);
+    e.spreadY  = kY * (620 * u);
+    e.depth    = s.deep * u;
+    e.velocity = V3{-190, 1500, 0} * u;
+    e.life     = .62f;
+    e.vary     = .25f;
+    e.count    = 620;
+    e.size     = (k == 3 ? 1.3f : 1.7f) * u;
+    e.sizeEnd  = e.size;
+    e.stretch  = .034f;
+    e.lit      = true;
+    e.color = e.colorEnd = Col{1.1f, 1.1f, 1.1f} * 2.6f;
+    e.seed     = 300 + static_cast<Key>(k);
+    g.emit(e);
+    // A little of it shows without any light from a session.
+    e.lit   = false;
+    e.count = 260;
+    e.color = e.colorEnd = Col{.085f, .062f, .15f};
+    e.seed  = 310 + static_cast<Key>(k);
+    g.emit(e);
+
+    Emitter q;
+    q.at       = {500 * u, v.ground - 330 * u, s.z * u};
+    q.spreadX  = kX * ((s.wide + 500) * u);
+    q.spreadY  = kY * (330 * u);
+    q.depth    = s.deep * u;
+    q.velocity = V3{-64, -5, 0} * u;
+    q.wander   = 150 * u;
+    q.life     = 15;
+    q.count    = 26;
+    q.size     = 90 * u;
+    q.sizeEnd  = 230 * u;
+    q.lit      = true;
+    q.color    = Col{1, 1, 1} * .20f;
+    q.colorEnd = Col{1, 1, 1} * .11f;
+    q.seed     = 330 + static_cast<Key>(k);
+    g.emit(q);
+    q.lit   = false;
+    q.count = 16;
+    q.color = q.colorEnd = Col{.0042f, .0017f, .0095f};
+    q.seed  = 340 + static_cast<Key>(k);
+    g.emit(q);
+}
+
+// Where the rain hits the street.
+void splashes(Canvas& g, const View& v)
+{
+    const float u = v.unit;
+    Emitter     e;
+    e.at       = {0, v.ground, 400 * u};
+    e.spreadX  = kX * (2000 * u);
+    e.depth    = 1300 * u;
+    e.velocity = kY * (-95 * u);
+    e.outward  = 0;
+    e.gravity  = kY * (640 * u);
+    e.wander   = 0;
+    e.life     = .28f;
+    e.count    = 700;
+    e.size     = 1.5f * u;
+    e.sizeEnd  = 2.6f * u;
+    e.stretch  = .03f;
+    e.lit      = true;
+    e.color    = Col{1, 1, 1} * 3.2f;
+    e.colorEnd = Col{1, 1, 1} * 1.2f;
+    e.seed     = 350;
+    g.emit(e);
 }
 
 // -------------------------------------------------------------------- roads
@@ -1380,18 +2015,24 @@ void span(Canvas& g, const View& v, const std::vector<Home>& homes, const Road& 
 // A message under way, cut into the same spans, so that towers can stand in front.
 struct Comet {
     Curve way;
-    float head = 0, tail = 0, there = 1;
+    float head = 0, tail = 0, there = 1;   // there: with the room it gets
+    float words = 1;
 };
-Comet cometOf(const View& v, const std::vector<Home>& homes, const Flight& q)
+constexpr float kWordsGo = .2f;   // seconds after the impact
+Comet cometOf(const View& v, const std::vector<Home>& homes, const Flight& q, float room)
 {
     const Home& a = homes[static_cast<std::size_t>(q.from)];
     const Home& b = homes[static_cast<std::size_t>(q.to)];
     Comet       c;
     // The road is the same in both directions.
     c.way   = q.from < q.to ? roadWay(v, a, b) : turned(roadWay(v, b, a));
-    c.head  = flightTime(q.age).head;
-    c.tail  = std::max(0.f, c.head - .45f);
-    c.there = std::min(a.there, b.there);
+    const FlightTime t = flightTime(q.age);
+    const float landed = std::max(0.f, t.landed);
+    c.head  = t.head;
+    // Its tail runs in after it.
+    c.tail  = std::max(0.f, c.head - .45f) + .45f * sat(landed / kWordsGo);
+    c.words = std::min(a.there, b.there) * (1 - sat(landed / kWordsGo));
+    c.there = std::min(a.there, b.there) * room * (1 - sat(landed / kWordsGo));
     return c;
 }
 
@@ -1408,17 +2049,56 @@ void cometSpan(Canvas& g, const Comet& c, int k, float unit)
     g.line(p, q, (20 + 40 * a) * unit, (20 + 40 * b) * unit, kMagenta * (.34f * c.there), a, b);
 }
 
-void cometHead(Canvas& g, const Comet& c, float unit)
+void cometHead(Canvas& g, const Comet& c, float unit, Key seed)
 {
-    g.glow(c.way.at(c.head), 170 * unit, kMagenta * c.there, 3.2f, .7f);
-    g.glow(c.way.at(c.head), 40 * unit, kComet * (3.2f * c.there), 2);
+    const V3 p = c.way.at(c.head);
+    g.glow(p, 170 * unit, kMagenta * c.there, 3.2f, .7f);
+    g.glow(p, 36 * unit, kComet * (2.6f * c.there), 2);
+
+    // It pulls the rain along behind it.
+    Emitter e;
+    e.along    = true;
+    e.curve    = c.way;
+    e.from     = std::max(0.f, c.head - .30f);
+    e.to       = c.head;
+    e.width    = 70 * unit;
+    e.outward  = -40 * unit;
+    e.wander   = 20 * unit;
+    e.count    = static_cast<int>(320 * c.there);
+    e.life     = .55f;
+    e.size     = 1.8f * unit;
+    e.sizeEnd  = 1.1f * unit;
+    e.stretch  = .05f;
+    e.color    = kMagenta * (.5f * c.there);
+    e.colorEnd = kComet * (1.1f * c.there);
+    e.seed     = seed;
+    g.emit(e);
 }
 
-void arrival(Canvas& g, const Home& at, std::int64_t age, float unit)
+// The bolt comes down the corner of the sender from its roof, before it takes the road.
+void leaves(const Pen& p, float launch, float room, float unit)
 {
-    const float u = std::clamp((age - kFlyMs) / 900.f, 0.f, 1.f);
-    g.arc(at.t.foot, kX, V3{0, 0, 1}, (130 + 420 * ease(u)) * unit, (5 * (1 - u) + 1) * unit, 0, kTau,
-          kComet * (1.5f * (1 - u) * (1 - u) * at.there));
+    const Tower& t = p.h.t;
+    const float  u = launch / .26f;
+    if (u < 0 || u > 1.5f)
+        return;
+    const float to = in3(std::min(u + .25f, 1.f)) * .82f, from = std::max(0.f, in3(u - .35f) * .82f);
+    for (int z = 0; z < 3; ++z)
+        p.line(t.corner(), std::max(t.cut[z], from), t.corner(), std::min(t.cut[z + 1], to), t.girth(t.cut[z] + .001f) * 1.04f,
+               9 * unit, kComet * (1.5f * room * (1 - sat(u - .5f))), 0, .2f, 1);
+    p.g.glow(p.h.t.roof(), 60 * unit, kComet * (1.1f * room * hit(launch, .03f, 14)), 2.2f, .6f);
+}
+
+// It hits the tower where the road ends.
+void arrival(Canvas& g, const Comet& c, float landed, float room, Key seed, float unit)
+{
+    const V3 at = c.way.at(1), way = norm(at - c.way.at(.93f));
+    g.shock({at, landed, 17 * room, 1500, 150, 1.6f});
+    if (landed < .09f)
+        g.glow(at, 30 * unit, kComet * (1.8f * room * hit(landed, .02f, 28)), 1.8f);
+    // Off the wall it struck, back along the road and up, wide as the storey.
+    sparks(g, at, kAlong * (70 * unit), kAcross * (70 * unit), way * -520 + V3{0, -380, 0}, 230,
+           static_cast<int>(330 * room), 1.5f, landed, kMagenta, seed + 2, unit);
 }
 
 // The words of a message ride behind its head, in the plane of the picture at the
@@ -1454,15 +2134,16 @@ void cometWords(Frame& f, const View& v, const Comet& c, const Message& m)
     const float k    = v.grow(z);
 
     const Facing face(f.g);
-    flightWords(f, m, at, L, head, kComet * (1.15f * c.there), 19 * k, 150 * k);
+    flightWords(f, m, at, L, head, kComet * (1.15f * c.words), 19 * k, 150 * k);
 }
 
 // ----------------------------------------------------------------- the city
 
 // Everything that stands in the city, far things first.
-void city(Frame& f, const View& v, const std::vector<Home>& homes, const std::vector<Flight>& flying)
+void city(Frame& f, const View& v, const std::vector<Home>& homes, const std::vector<Flight>& flying,
+          const std::vector<Beat>& all, const std::vector<Surge>& surges)
 {
-    enum class Kind { Building, Tower, Smog, Mist, Span, CometSpan, CometHead, Arrival };
+    enum class Kind { Building, Tower, Smog, Mist, Air, Span, CometSpan, CometHead, Leaves, Arrival };
     struct Item {
         float z;
         Kind  kind;
@@ -1500,6 +2181,8 @@ void city(Frame& f, const View& v, const std::vector<Home>& homes, const std::ve
 
     for (int k = 0; k < kMist; ++k)
         add(mistOf(f, v, k).p, 0, Kind::Mist, k);
+    for (int k = 0; k < static_cast<int>(std::size(kSlices)); ++k)
+        add(V3{0, 0, kSlices[k].z * v.unit}, 0, Kind::Air, k);
 
     const std::vector<Road> roads = roadsOf(v, homes, flying);
     for (std::size_t i = 0; i < roads.size(); ++i)
@@ -1512,11 +2195,16 @@ void city(Frame& f, const View& v, const std::vector<Home>& homes, const std::ve
         if (!q.flies || !homes[static_cast<std::size_t>(q.from)].s ||
             !homes[static_cast<std::size_t>(q.to)].s)
             continue;
-        if (q.age >= kFlyMs) {
-            add(homes[static_cast<std::size_t>(q.to)].t.foot, 60, Kind::Arrival, static_cast<int>(i));
+        const Key key = f.scene.messages[static_cast<std::size_t>(q.index)].key;
+        comets[i]     = cometOf(v, homes, q, roomOf(all, key));
+        if (q.age >= kFlyMs)
+            add(homes[static_cast<std::size_t>(q.to)].t.foot, -160, Kind::Arrival, static_cast<int>(i));
+        else if (q.age >= kChargeMs && q.age < kChargeMs + 400)
+            add(homes[static_cast<std::size_t>(q.from)].t.foot, -8, Kind::Leaves, static_cast<int>(i));
+        if (q.age >= kFlyMs + static_cast<std::int64_t>(kWordsGo * 1000)) {
+            comets[i].head = 0;
             continue;
         }
-        comets[i] = cometOf(v, homes, q);
         for (int k = 0; k < kSpans; ++k)
             if ((k + 1.f) / kSpans > comets[i].tail && static_cast<float>(k) / kSpans < comets[i].head)
                 add(comets[i].way.at((k + .5f) / kSpans), -2, Kind::CometSpan, static_cast<int>(i), k);
@@ -1528,8 +2216,9 @@ void city(Frame& f, const View& v, const std::vector<Home>& homes, const std::ve
     for (const Item& q : items) {
         const auto i = static_cast<std::size_t>(q.i);
         switch (q.kind) {
-        case Kind::Building: building(g, v, homes, built[i]); break;
-        case Kind::Tower: tower(f, v, homes[i]); break;
+        case Kind::Building: building(g, v, homes, surges, built[i]); break;
+        case Kind::Tower: tower(f, v, homes[i], q.i, all); break;
+        case Kind::Air: air(g, v, q.i); break;
         case Kind::Smog: {
             const Smog s = smogOf(f, v, homes[i], q.k);
             g.glow(s.p, 520 * v.unit, s.c, 1.6f, .26f);
@@ -1542,10 +2231,21 @@ void city(Frame& f, const View& v, const std::vector<Home>& homes, const std::ve
         }
         case Kind::Span: span(g, v, homes, roads[i], q.k); break;
         case Kind::CometSpan: cometSpan(g, comets[i], q.k, v.unit); break;
-        case Kind::CometHead: cometHead(g, comets[i], v.unit); break;
-        case Kind::Arrival:
-            arrival(g, homes[static_cast<std::size_t>(flying[i].to)], flying[i].age, v.unit);
+        case Kind::CometHead:
+        case Kind::Leaves:
+        case Kind::Arrival: {
+            const Flight&    m    = flying[i];
+            const Key        key  = f.scene.messages[static_cast<std::size_t>(m.index)].key;
+            const float      room = roomOf(all, key);
+            const FlightTime t    = flightTime(m.age);
+            if (q.kind == Kind::CometHead)
+                cometHead(g, comets[i], v.unit, key);
+            else if (q.kind == Kind::Leaves)
+                leaves({g, homes[static_cast<std::size_t>(m.from)], v.ground, 1, false}, t.launch, room, v.unit);
+            else
+                arrival(g, comets[i], t.landed, room, key, v.unit);
             break;
+        }
         }
     }
 
@@ -1564,7 +2264,10 @@ void cables(Frame& f, const View& v, const std::vector<Home>& homes)
         const Home& b = homes[static_cast<std::size_t>(x.b)];
         if (!a.s || !b.s)
             continue;
-        const float there = std::min(a.there, b.there);
+        // The cable is strung when both signs are lit.
+        const float there = std::min(std::min(a.card, a.sign) * a.there, std::min(b.card, b.sign) * b.there);
+        if (there <= .01f)
+            continue;
         const Col   c = (x.sameFile ? kConflict * 1.3f : mix(kMagenta, kPale, .6f) * .30f) * there;
         const float w = (x.sameFile ? 3.f : 2.f) * v.unit;
         const V3    p = a.t.foot - V3{0, a.t.h * .8f, 0}, q = b.t.foot - V3{0, b.t.h * .8f, 0};
@@ -1650,7 +2353,8 @@ Lit lightOf(const Frame& f, const Home& h, const Drawable& d)
     return l;
 }
 
-void arm(Frame& f, const View& v, const Home& h, const Drawable& d, const Arm& a, const Lit& l)
+void arm(Frame& f, const View& v, const Drawable& d, const Arm& a, const Lit& l,
+         const std::vector<Beat>& all)
 {
     Canvas&     g  = f.g;
     // A long one stays in the background, or a full city would be all arms.
@@ -1668,18 +2372,83 @@ void arm(Frame& f, const View& v, const Home& h, const Drawable& d, const Arm& a
     g.line(a.from, to, 1.6f * ka, 1.6f * kb, l.col * (.7f * br * quiet));
     g.glow(a.from, 13 * ka, l.col * br, 2);
 
-    // A call runs out to the terminal, and in from a subagent.
+    // A call runs out to the terminal, and in from a subagent. Its result comes back.
     if (d.kind != PanelKind::Terminal && d.kind != PanelKind::Agent)
         return;
-    const bool         agent = d.kind == PanelKind::Agent;
-    const std::int64_t age =
-        agent ? sinceSeen(f.scene, f.scene.agents[static_cast<std::size_t>(d.index)].lastCallMs, f.now)
-              : h.since;
-    if (age >= 1300)
+    const bool agent = d.kind == PanelKind::Agent;
+    for (auto b = all.rbegin(); b != all.rend() && b->age < .6f; ++b) {
+        const bool call = b->kind == EventKind::CallStarts;
+        if ((!call && b->kind != EventKind::ResultArrives) || b->session != d.session ||
+            b->agent != (agent ? d.index : -1))
+            continue;
+        const float u = b->age / (call ? .22f : .4f);
+        if (u >= 1)
+            continue;
+        const bool  out = call != agent;
+        const float e = call ? u : ease(u), at = out ? e : 1 - e, tail = std::clamp(at + (out ? -.45f : .45f), 0.f, 1.f);
+        const V3    p = mix(a.from, a.to, at);
+        const Col   c = mix(l.col, kPale, .45f) * ((call ? 1.4f : .8f) * d.presence * b->room);
+        g.line(mix(a.from, a.to, tail), p, 1 * ka, 4 * kb, c, 0, 1);
+        g.glow(p, (call ? 30 : 20) * v.grow(p.z), c, 2.6f);
+    }
+}
+
+// A craft brings the board of a new subagent from the roof, on a cable that it pays out,
+// and takes the folded board home again when the subagent is done.
+constexpr float kFlight = .95f, kFoldFor = .32f, kHome = 1.05f;   // seconds
+
+void craft(Frame& f, const View& v, const Home& h, const Drawable& d, const Place* parent, float born,
+           float gone, float room, const Lit& l)
+{
+    if (born > kFlight + .7f && gone < 0)
         return;
-    const float u = ease(age / 1300.f);
-    const V3    p = mix(a.from, a.to, agent ? 1 - u : u);
-    g.glow(p, 34 * v.grow(p.z), mix(l.col, kPale, .4f) * (1.3f * d.presence), 2.8f);
+    Canvas&      g    = f.g;
+    const float  unit = v.unit;
+    const Place& b    = *d.place;
+    const V3     to   = toWorld(v.behind(b.x, b.y - b.h / 2, b.z));
+    const V3     from = parent ? toWorld(v.behind(parent->x, parent->y - parent->h / 2, parent->z)) : h.t.roof();
+    const V3     d3   = to - from;
+    const V3     side = norm(V3{d3.z, 0, -d3.x}) * (len(d3) * .22f * (h01(b.key + 3) < .5f ? -1.f : 1.f));
+    // It drops off the edge, catches itself and comes in from above.
+    const Curve  way{from, from + side + V3{0, 90 * unit, 0}, to + side * .4f + V3{0, -150 * unit, 0}, to};
+
+    const bool  back = gone >= 0;
+    const float u    = back ? 1 - ease((gone - kFoldFor * .7f) / (kHome - kFoldFor * .7f)) : ease(born / kFlight);
+    if (back && gone > kHome)
+        return;
+    const Col   hot   = mix(l.col, kPale, .4f);
+    const float cable = back ? 1.f : 1 - sat((born - kFlight) / .6f);
+    if (u > .01f)
+        stroke(g, way, 18, 1.5f * unit, 1.5f * unit, hot * (.55f * cable * h.there), .5f, 1, 0, u);
+    if (!back && born > kFlight)
+        return;
+
+    const V3    p    = way.at(u);
+    const V3    go   = norm(way.at(std::min(1.f, u + .02f)) - way.at(std::max(0.f, u - .02f)));
+    const float size = (back ? 1.f : .7f + .3f * u) * unit;
+    // Hull, lamps on both ends, and its light on what lies below.
+    const V3    half{26 * size, -go.y * 14 * size, 0};
+    Col         hull = kNight * 5;
+    hull.a           = .95f;
+    g.line(p - half, p + half, 9 * size, 9 * size, hull);
+    g.line(p - half, p + half, 2.2f * size, 2.2f * size, hot * (1.3f * room));
+    g.glow(p + V3{0, 26 * size, 0}, 120 * size, l.col * (.55f * room), 2.2f, .55f);
+    for (const float s : {-1.f, 1.f})
+        g.glow(p + half * s, 20 * size, hot * (1.7f * room), 2);
+    Emitter e;
+    e.at       = p;
+    e.spreadX  = half;
+    e.velocity = go * ((back ? 1.f : -1.f) * -120 * unit) + V3{0, 210 * unit, 0};
+    e.outward  = 40 * unit;
+    e.count    = static_cast<int>(110 * room);
+    e.life     = .42f;
+    e.size     = 2.1f * unit;
+    e.sizeEnd  = .7f * unit;
+    e.stretch  = .03f;
+    e.color    = hot * 1.2f;
+    e.colorEnd = l.col * .3f;
+    e.seed     = b.key + 5;
+    g.emit(e);
 }
 
 // Subagents stand on a platform of their own, and its underside lights the street.
@@ -1710,15 +2479,42 @@ PanelInk inkFor(const Home& h, const Drawable& d, const Lit& l)
     return i;
 }
 
-void boards(Frame& f, const View& v, const std::vector<Home>& homes)
+void boards(Frame& f, const View& v, const std::vector<Home>& homes, const std::vector<Beat>& all)
 {
     std::vector<Drawable> panels = drawables(f);
-    std::erase_if(panels, [&](const Drawable& d) {
-        return !homes[static_cast<std::size_t>(d.session)].s || d.presence <= .004f;
-    });
+    std::erase_if(panels, [&](const Drawable& d) { return !homes[static_cast<std::size_t>(d.session)].s; });
     const auto home = [&](const Drawable& d) -> const Home& {
         return homes[static_cast<std::size_t>(d.session)];
     };
+    const auto cameAt = [&](const Drawable& d) {
+        const Beat* b = newest(all, EventKind::AgentBorn, d.session, d.place->key);
+        return b ? b->age : ageOf(f, f.scene.agents[static_cast<std::size_t>(d.index)].life.bornMs);
+    };
+    for (Drawable& d : panels) {
+        const Home& h = home(d);
+        if (d.kind == PanelKind::Agent) {
+            const Life& life = f.scene.agents[static_cast<std::size_t>(d.index)].life;
+            const float born = cameAt(d);
+            const float gone = life.goneMs ? std::max(0.f, static_cast<float>(f.now - life.goneMs) / 1000) : -1;
+            d.presence       = sat((born - kFlight) / .40f) * (gone < 0 ? 1 : 1 - sat(gone / kFoldFor));
+            const Beat* b    = newest(all, gone < 0 ? EventKind::AgentBorn : EventKind::AgentFinishes, d.session, d.place->key);
+            const float room = b ? b->room : 1.f;
+            const Place* parent =
+                d.agent < 0 ? nullptr : f.layout.panel(f.scene.agents[static_cast<std::size_t>(d.agent)].key);
+            if (h.card > .5f)
+                craft(f, v, h, d, parent, born, gone, room, lightOf(f, h, d));
+            if (gone < 0 && born >= kFlight && born < kFlight + 1.6f) {
+                // The board falls open and the last drops of its light with it.
+                const Place& b_ = *d.place;
+                const V3     p  = toWorld(v.behind(b_.x, b_.y - b_.h / 2, b_.z));
+                sparks(f.g, p, kX * (b_.w / 2), {}, {0, 60, 0}, 70, static_cast<int>(150 * room), 1.1f,
+                       born - kFlight, home(d).hue, b_.key + 7, v.unit);
+                f.g.shock({p, born - kFlight, 7 * room, 1200, 90, 3.2f});
+            }
+        }
+        d.presence *= h.card;
+    }
+    std::erase_if(panels, [](const Drawable& d) { return d.presence <= .004f; });
 
     // All arms lie behind all boards.
     for (const Drawable& d : panels) {
@@ -1728,7 +2524,7 @@ void boards(Frame& f, const View& v, const std::vector<Home>& homes)
                         : f.layout.panel(f.scene.agents[static_cast<std::size_t>(d.agent)].key);
         {
             const Facing face(f.g);
-            arm(f, v, home(d), d, armOf(v, home(d), *d.place, parent), l);
+            arm(f, v, d, armOf(v, home(d), *d.place, parent), l, all);
         }
         if (d.kind == PanelKind::Agent)
             platform(f.g, v, *d.place, l, d.presence);
@@ -1743,7 +2539,15 @@ void boards(Frame& f, const View& v, const std::vector<Home>& homes)
         const V3     at   = v.behind(b.x, b.y, b.z);
         f.g.glow(at, b.w / 2 * k * 1.35f, l.col * (.075f * l.bright * d.presence), 1.5f,
                  b.h / b.w * 1.25f);
-        panel(f, d, at, V3{std::cos(tilt), 0, std::sin(tilt)} * k, kY * k, inkFor(home(d), d, l));
+        V3 ux{std::cos(tilt), 0, std::sin(tilt)}, uy = kY, middle = at;
+        if (d.kind == PanelKind::Agent) {
+            // It swings on its hook for a moment.
+            const float turn = .05f * ringing(cameAt(d) - kFlight, 1.5f, 2.6f);
+            uy     = {-std::sin(turn), std::cos(turn), 0};
+            ux     = {ux.x * uy.y, -uy.x * ux.x, ux.z};
+            middle = at + (uy - kY) * (b.h / 2 * k);
+        }
+        panel(f, d, middle, ux * k, uy * k, inkFor(home(d), d, l));
     }
 }
 
@@ -1753,54 +2557,147 @@ void sign(Frame& f, const View& v, const Home& h)
     Canvas&        g = f.g;
     const Session& s = *h.s;
     const Place&   p = *h.place;
-    if (h.there <= .004f)
+    if (h.sign <= .004f || h.t.low < 1)
         return;
 
     const Facing face(g);
     const float  k   = v.grow(p.z), hw = p.w / 2, hh = p.h / 2;
     const V3     ux = kX * k, uy = kY * k, at = v.behind(p.x, p.y, p.z);
-    const float  br = byState(f, s, [](State q) {
-        return q == State::Working ? 1.f : q == State::NeedsYou ? .95f : q == State::Awaiting ? .5f : .4f;
-    }) * h.there;
+    const Lighting q  = h.at(0);
+    const float    br = (.40f + .60f * q.work + .55f * q.need + .10f * q.await) * h.sign;
+    // Neon hums, each sign in its own uneven way, and never far enough to go out.
+    const auto  tone = [&](double hz, int n) {
+        return static_cast<float>(std::sin(std::fmod(f.t * hz + h01(s.key + static_cast<Key>(n)), 1.0) * kTau));
+    };
+    const float hum = 1 + q.work * (.09f * tone(.83, 31) * tone(2.9, 32) + .05f * tone(7.3, 33));
 
     for (const float d : {-46.f, 46.f})
         g.line(v.behind(h.o.roofX + d, p.y + hh, p.z), v.behind(h.o.roofX + d * .8f, p.y + hh + 26, p.z),
-               4 * k, 4 * k, kNight * (5 * h.there) + h.col * (.10f * h.there));
+               4 * k, 4 * k, kNight * (5 * h.sign) + h.col * (.10f * h.sign));
     if (!s.life.goneMs)
         g.claim(at, ux, uy, hw, hh);
-    g.rect(at, ux, uy, hw, hh, 4, 2, h.col * (1.05f * br), .055f, .93f * h.there);
+    if (h.flare > .02f)
+        g.glow(at, hw * 1.5f * k, h.col * (.30f * h.flare * h.sign), 1.7f, .42f);
+    g.rect(at, ux, uy, hw, hh, 4, 2 + 2.2f * h.flare,
+           mix(h.col, kPale, std::min(.45f, .4f * h.flare)) * (1.05f * br * hum * (1 + .7f * h.flare)),
+           .055f + .015f * h.flare, .95f * h.sign);
 
     const bool  need = s.state == State::NeedsYou;
     const Text  line = need && !s.attention.empty() ? s.attention : stateLine(s, f.now);
     const float room = p.w - 24;
     const float nw   = std::min(room, g.width(Font::Head, kNameSize, s.name));
     const float lw   = std::min(room, g.width(Font::Mono, kLineSize, line));
-    const Col   name = mix(mix(h.hue, kPale, .55f) * (1.55f * br), kSignRed * (1.5f * h.there), h.need);
-    const Col   text = mix(kPale * (.62f * br), Col{1.f, .30f, .26f} * (.75f * h.there), h.need);
+    const Col   name = mix(mix(h.hue, kPale, .55f) * (1.55f * br), kSignRed * (1.5f * h.sign), q.need);
+    const Col   text = mix(kPale * (.62f * br), Col{1.f, .30f, .26f} * (.75f * h.sign), q.need);
     g.busy           = s.state == State::Working && !s.life.goneMs;
+    g.still          = true;
     g.text(Font::Head, kNameSize, at + ux * (-nw / 2) + uy * (-hh + 28), ux, uy, name, s.name, room);
     g.text(Font::Mono, kLineSize, at + ux * (-lw / 2) + uy * (hh - 11), ux, uy, text, line, room);
-    g.busy = false;
+    g.busy  = false;
+    g.still = false;
+}
+
+// What messages do to the two towers.
+void messages(const Frame& f, const View& v, std::vector<Home>& homes, const std::vector<Flight>& flying,
+              const std::vector<Beat>& all)
+{
+    for (const Flight& q : flying) {
+        if (!q.flies)
+            continue;
+        Home &           a = homes[static_cast<std::size_t>(q.from)], &b = homes[static_cast<std::size_t>(q.to)];
+        const float      room = roomOf(all, f.scene.messages[static_cast<std::size_t>(q.index)].key);
+        const FlightTime t    = flightTime(q.age);
+        if (a.s) {
+            // The light of the sender climbs to its roof, floor after floor going dark
+            // below it, and comes back when the bolt has left.
+            const float gather = t.launch < 0 ? ease(t.charge) : 1 - ease((t.launch - .25f) / .7f);
+            a.drained          = std::max(a.drained, gather * (.45f + .55f * room));
+            if (t.launch < 0)
+                a.bands.push_back({1 - .97f * ease(t.charge), .07f, -1, kComet * (1.0f * room)});
+            a.roof  = std::max(a.roof, room * (t.launch < 0 ? sq(t.charge) : hit(t.launch, .02f, 6)));
+            a.flare = std::max(a.flare, room * (t.launch < 0 ? .6f * sq(t.charge) : hit(t.launch, .02f, 6)));
+        }
+        if (b.s && t.landed >= 0 && b.gone < 0) {
+            // From where it struck, light runs up and down through the storeys.
+            const float at = 1 - 150 * v.unit / std::max(b.t.h, 200 * v.unit), u = t.landed / .42f;
+            const float k  = 1.7f * room * std::exp(-t.landed * 2.2f);
+            if (u < 1.4f) {
+                b.bands.push_back({at - at * u, .07f, -1, kComet * k});
+                b.bands.push_back({at + u, .05f, 1, kComet * k});
+            }
+            b.flare = std::max(b.flare, 1.2f * room * hit(t.landed - .36f, .04f, 4));
+            b.lobby = std::min(2.f, b.lobby + 1.4f * room * hit(t.landed, .02f, 4));
+            b.power += .5f * room * hit(t.landed, .02f, 4) * b.there;
+        }
+    }
+}
+
+// Light for the street, the rain and the smog. The first ones, one for each tower, also
+// lie on the wet ground.
+int lights(Frame& f, const View& v, const std::vector<Home>& homes)
+{
+    const float K   = f.layout.scale;
+    const auto  add = [&](V3 p, float r, Col c) { f.g.lights.push_back({p * K, r * v.unit * K, c}); };
+    int         n   = 0;
+    for (const Home& h : homes) {
+        if (!h.s || n >= 24)
+            continue;
+        const V3 foot{h.t.foot.x, v.ground, h.t.foot.z};
+        add(foot - V3{0, 0, h.t.hd}, 330, h.col * ((.27f - .07f * h.need) * h.power));
+        ++n;
+    }
+    for (const Home& h : homes)
+        if (h.s && f.g.lights.size() < 46)
+            add(h.t.roof() + V3{0, h.t.h * .25f, -h.t.hd}, 420,
+                h.col * (.16f * h.power + .10f * h.flare + .12f * h.beat * h.need));
+    return n;
+}
+
+// For bg_arcology.hlsl, which says what lies where.
+void constants(Frame& f, const View& v, const std::vector<Home>& homes, const std::vector<Surge>& surges,
+               int onGround)
+{
+    const float K   = f.layout.scale, unit = v.unit;
+    const auto  put = [&](std::size_t row, float a, float b, float c, float d) {
+        float* u = f.style.user + 4 * row;
+        u[0] = a, u[1] = b, u[2] = c, u[3] = d;
+    };
+    float lit = 0;
+    for (const Home& h : homes)
+        lit += h.power;
+    std::size_t row = 1 + 2 * kMostSurges, columns = 0;
+    for (const Home& h : homes) {
+        if (!h.s || h.needs < .9f || h.wake > .5f || columns == 8)
+            continue;
+        const V3    p = (h.t.roof() + V3{0, -1000 * unit, 0}) * K;
+        const float k = h.there * (.5f + .8f * h.beat) * (h.wake < 0 ? 1 : 1 - 2 * h.wake);
+        put(row++, p.x, p.y, p.z, k);
+        ++columns;
+    }
+    for (std::size_t i = 0; i < surges.size(); ++i) {
+        const Surge& s = surges[i];
+        const V3     p = s.at * (1 / unit);
+        put(1 + 2 * i, p.x, p.z, s.front(unit) / unit, s.power * std::exp(-s.age * 1.5f));
+        put(2 + 2 * i, s.c.r, s.c.g, s.c.b, 0);
+    }
+    put(0, static_cast<float>(onGround), static_cast<float>(surges.size()), static_cast<float>(columns),
+        1 - sat(lit / .8f));
 }
 
 void draw(Frame& f)
 {
     camera(f);
-    const View v(f.W);
+    const View                v(f.W);
+    const std::vector<Beat>   all    = beats(f.scene, f.now);
+    const std::vector<Flight> flying = flightsOf(f);
 
     std::vector<Home> homes(f.scene.sessions.size());
-    for (std::size_t i = 0; i < homes.size(); ++i) {
-        const Session& s = f.scene.sessions[i];
-        const Place*   p = f.layout.session(s.key);
-        if (!p)
-            continue;
-        homes[i]         = homeOf(f, v, s, *p);
-        const Home& h    = homes[i];
-        const float kick = h.since < 900 ? .5f * (1 - h.since / 900.f) * h.there : 0;
-        f.g.lights.push_back({(h.t.foot - V3{0, 0, h.t.hd}) * f.layout.scale,
-                              330 * v.unit * f.layout.scale,
-                              h.col * ((.27f - .07f * h.need) * (h.power + kick))});
-    }
+    for (std::size_t i = 0; i < homes.size(); ++i)
+        if (const Place* p = f.layout.session(f.scene.sessions[i].key))
+            homes[i] = homeOf(f, v, static_cast<int>(i), *p, all);
+    messages(f, v, homes, flying, all);
+    const std::vector<Surge> surges = surgesOf(homes, all);
+    constants(f, v, homes, surges, lights(f, v, homes));
 
     // With a very busy hour only the newest windows are reflected.
     int mirrored = 2500;
@@ -1808,9 +2705,10 @@ void draw(Frame& f)
         if (h.s && h.there > .004f)
             reflection(f, v, h, mirrored);
 
-    city(f, v, homes, flightsOf(f));
+    splashes(f.g, v);
+    city(f, v, homes, flying, all, surges);
     cables(f, v, homes);
-    boards(f, v, homes);
+    boards(f, v, homes, all);
     for (const Home& h : homes)
         if (h.s)
             sign(f, v, h);
