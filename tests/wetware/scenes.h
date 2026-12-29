@@ -28,6 +28,12 @@ wet::Scene withOneMoreTool(wet::Scene s);
 // kSceneNow. For five sessions and more.
 wet::Scene burst(wet::Scene s);
 
+// For pictures of one event in any scene: a message that starts two seconds after madeMs,
+// with the words of the last one between the two if there was one, and a session that
+// opens half a second after it.
+wet::Scene withMessage(wet::Scene s, int from, int to);
+wet::Scene withArrival(wet::Scene s, int session);
+
 // Reads a scene in the format of the prototype's data folder. For pictures from
 // recorded scenes that stay outside the repository. False with a message.
 bool loadScene(const std::string& file, wet::Scene& out, std::string& error);

@@ -10,7 +10,9 @@
 //
 // Software rendering, unless --gpu is given. --bench N then draws N frames and
 // prints the time on the card. --flicker measures a series and writes no pictures.
-// --burst puts many big events into one second of a made-up scene.
+// --burst puts many big events into one second of a made-up scene. --message 0,2 lets
+// the first session of any scene send the third a message at 2 s, and --arrival 1 lets
+// the second one open at 0.5 s.
 #include "scenes.h"
 
 #include "feed/feed.h"
@@ -48,6 +50,7 @@ struct Options {
     double       t = 0, step = 1.0 / 60;
     bool         live = false, gpu = false, check = false, light = false, flicker = false, burst = false;
     double       liveSeconds = 3;
+    int          arrival = -1, from = -1, to = -1;
 };
 
 bool parse(int argc, wchar_t** argv, Options& o)
@@ -73,6 +76,11 @@ bool parse(int argc, wchar_t** argv, Options& o)
         else if (a == L"--light") o.light = true;
         else if (a == L"--flicker") o.flicker = true;
         else if (a == L"--burst") o.burst = true;
+        else if (a == L"--arrival") o.arrival = _wtoi(next().c_str());
+        else if (a == L"--message") {
+            if (swscanf_s(next().c_str(), L"%d,%d", &o.from, &o.to) != 2)
+                return false;
+        }
         else if (a == L"--bench")o.bench = _wtoi(next().c_str());
         else if (a == L"--frames") o.frames = _wtoi(next().c_str());
         else if (a == L"--step") o.step = _wtof(next().c_str());
@@ -323,6 +331,19 @@ int wmain(int argc, wchar_t** argv)
                 scene->sessions.size(), scene->agents.size(), scene->work.size(),
                 scene->tasks.size(), scene->calls.size(), scene->messages.size(),
                 scene->events.size());
+
+    if (o.arrival >= 0 || o.from >= 0) {
+        for (std::size_t i = 0; i < scene->sessions.size(); ++i)
+            std::printf("%zu: %d calls\n", i, static_cast<int>(scene->sessions[i].calls.size()));
+        const int n = static_cast<int>(scene->sessions.size());
+        if (std::max({o.arrival, o.from, o.to}) >= n || (o.from >= 0 && (o.to < 0 || o.to == o.from))) {
+            std::fprintf(stderr, "no such session\n");
+            return 1;
+        }
+        scene = std::make_shared<const Scene>(o.arrival >= 0 ? check::withArrival(*scene, o.arrival)
+                                                             : check::withMessage(*scene, o.from, o.to));
+        live.reset();
+    }
 
     const auto fonts = Fonts::load();
     if (!fonts)

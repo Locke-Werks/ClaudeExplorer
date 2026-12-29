@@ -778,6 +778,44 @@ Scene burst(Scene s)
     return s;
 }
 
+Scene withMessage(Scene s, int from, int to)
+{
+    using wet::EventKind;
+    wet::Message m;
+    m.key  = wet::keyOf("replayed-message");
+    m.atMs = m.seenMs = s.madeMs + 2000;
+    m.from = from;
+    m.to   = to;
+    for (const wet::Message& old : s.messages)
+        if (old.from == from && old.to == to)
+            m.words = old.words;
+    addEvent(s, EventKind::MessageCharges, m.atMs - 700, from, m.key);
+    addEvent(s, EventKind::MessageLaunches, m.atMs, from, m.key, -1, to);
+    addEvent(s, EventKind::MessageLands, m.atMs + wet::kFlyMs, from, m.key, -1, to);
+    s.messages.push_back(std::move(m));
+    sortEvents(s);
+    return s;
+}
+
+Scene withArrival(Scene s, int session)
+{
+    wet::Session&      q  = s.sessions[static_cast<std::size_t>(session)];
+    const std::int64_t at = s.madeMs + 500;
+    q.life                = {at, 0};
+    for (wet::Agent& a : s.agents)
+        if (a.session == session)
+            a.life.bornMs = std::max(a.life.bornMs, at);
+    for (wet::Work& w : s.work)
+        if (w.session == session)
+            w.life.bornMs = std::max(w.life.bornMs, at);
+    for (wet::TaskList& t : s.tasks)
+        if (t.session == session)
+            t.life.bornMs = std::max(t.life.bornMs, at);
+    addEvent(s, wet::EventKind::SessionAppears, at, session, q.key);
+    sortEvents(s);
+    return s;
+}
+
 bool loadScene(const std::string& file, Scene& out, std::string& error)
 {
     out = {};
