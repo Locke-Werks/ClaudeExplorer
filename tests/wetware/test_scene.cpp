@@ -442,6 +442,24 @@ TEST(agentOnlyItsFileKnowsHasToWrite)
     CHECK(w.at(T0).agents.size() == 1);
 }
 
+TEST(agentWithoutAStopLeavesWhenItIsQuietForLong)
+{
+    World w;
+    w.r.board = {card("a")};
+    w.r.board[0].agents = {agent("x", T0)};
+    CHECK(w.at(T0).agents.size() == 1);
+    CHECK(w.at(T0 + 11 * 60'000).sessions.size() == 1);
+    CHECK(w.at(T0 + 11 * 60'000).agents[0].life.goneMs == 0);   // a command may take ten minutes
+
+    const Scene s = w.at(T0 + 20 * 60'000);
+    CHECK(s.agents.empty() || s.agents[0].life.goneMs != 0);
+    CHECK(count(s, EventKind::AgentFinishes) == 0);   // nobody said that it finished
+
+    World late;
+    late.r.board = w.r.board;
+    CHECK(late.at(T0 + 7 * 3'600'000).agents.empty());
+}
+
 // ----------------------------------------------------------- calls and boxes
 
 TEST(callHasEventBoxAndLine)

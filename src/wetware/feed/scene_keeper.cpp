@@ -76,11 +76,18 @@ bool sameLine(const Row& a, const Row& b)
 // Whether the subagent is on screen. One that only its file speaks for counts
 // while it writes: the files stay for ever, and without hooks nothing would say
 // that it ended.
+//
+// The hooks do not always say it either: one that is cut off logs no stop. A
+// single command may take ten minutes and is silent meanwhile, so a running one
+// gets longer than that.
 bool atWork(const gui::SubAgent& a, std::int64_t nowMs)
 {
+    constexpr std::int64_t kRunningQuietMs = 15 * 60 * 1000;
+
+    const std::int64_t quiet = nowMs - a.lastActivityMs;
     if (a.state == gui::AgentState::Running)
-        return true;
-    return a.state == gui::AgentState::Spawned && nowMs - a.lastActivityMs <= gui::kAgentQuietMs;
+        return quiet <= kRunningQuietMs;
+    return a.state == gui::AgentState::Spawned && quiet <= gui::kAgentQuietMs;
 }
 
 // The list in the order in which it can be worked off: an item comes right after
