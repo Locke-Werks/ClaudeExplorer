@@ -239,8 +239,12 @@ std::vector<Stand> standsFor(const std::vector<Profile>& heights, float H, float
                                : -H / 2 + top + amp0 + (n < 4 ? 78.f : 52.f) * tall;   // see kCeiling
     const float front = H / 2 - std::max((n < 4 ? 190.f : 128.f) * tall, under);
 
+    // A few ranges share the whole height, also those with little on them, or the middle
+    // of the picture would be empty.
+    const bool few    = n < 7;
     const auto weight = [&](std::size_t k) {
-        return isPlain(k) ? 0.f : 1 + .5f * static_cast<float>(k) / static_cast<float>(n);
+        return isPlain(k) ? (few ? .75f : 0.f)
+                          : 1 + .5f * static_cast<float>(k) / static_cast<float>(n);
     };
     float sum = 0;
     for (std::size_t k = 1; k < n; ++k)
@@ -248,12 +252,14 @@ std::vector<Stand> standsFor(const std::vector<Profile>& heights, float H, float
     const float all  = front - back;
     const float low  = sum > 0 ? std::min(92 * tall, all / static_cast<float>(n))
                                : all / std::max(1.f, static_cast<float>(n) - 1);
-    const float rest = all - (sum > 0 ? low * static_cast<float>(plains.size()) : 0);
+    const float rest = all - (sum > 0 && !few ? low * static_cast<float>(plains.size()) : 0);
 
     std::vector<Stand> out(n);
     float              y = back;
     for (std::size_t k = 0; k < n; ++k) {
-        const float gap = k == 0 ? 0 : isPlain(k) ? low : rest * weight(k) / std::max(sum, 1.f);
+        const float gap = k == 0               ? 0
+                          : isPlain(k) && !few ? low
+                                               : rest * weight(k) / (few ? sum : std::max(sum, 1.f));
         y += gap;
         Stand& s = out[order[k]];
         s.base   = y;
