@@ -1,5 +1,6 @@
 build/
-stage/
+/stage/
+/stage-wetware/
 dist/
 tools/
 out/
