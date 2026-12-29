@@ -1971,8 +1971,8 @@ std::vector<Road> roadsOf(const View& v, const std::vector<Home>& homes,
             if (q.flies && q.age < kFlyMs)
                 r.built = std::min(1.f, flightTime(q.age).head * 1.1f + .04f);
         }
-        const float left = std::clamp((kLinkMs - q.age) / 60'000.f, 0.f, 1.f);
-        const float warm = std::max(0.f, 1 - q.age / static_cast<float>(kWarmMs));
+        const float left = std::clamp((kLinkMs - q.old) / 60'000.f, 0.f, 1.f);
+        const float warm = std::max(0.f, 1 - q.old / static_cast<float>(kWarmMs));
         r.there = std::max(r.there, left * std::min(a.there, b.there));
         // What flies draws its own light until it is there.
         if (!q.flies || q.age >= kFlyMs)

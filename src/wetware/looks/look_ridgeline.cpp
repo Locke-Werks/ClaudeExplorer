@@ -2317,8 +2317,8 @@ void messages(Picture& p)
         const FlightTime t     = flightTime(q.age);
         const float      there = std::min(from->mood.card, to->mood.card);
         const float      reach = q.flies ? t.head : 1;
-        const float      warm  = std::max(0.f, 1 - static_cast<float>(q.age) / static_cast<float>(kWarmMs));
-        const float      hour  = 1 - static_cast<float>(q.age) / static_cast<float>(kLinkMs);
+        const float      warm  = std::max(0.f, 1 - static_cast<float>(q.old) / static_cast<float>(kWarmMs));
+        const float      hour  = 1 - static_cast<float>(q.old) / static_cast<float>(kLinkMs);
         if (there <= 0)
             continue;
         if (reach > 0)

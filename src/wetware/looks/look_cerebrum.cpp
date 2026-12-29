@@ -947,7 +947,7 @@ void Picture::messages()
     for (const Flight& q : flightsOf(f_)) {
         const Message& m = s_.messages[static_cast<std::size_t>(q.index)];
         // The picture tears for a landing, and not again for ten seconds.
-        const bool tears = m.seenMs != 0 && (torn == 0 || m.seenMs - torn >= 10'000);
+        const bool tears = m.seenMs != 0 && !m.past && (torn == 0 || m.seenMs - torn >= 10'000);
         if (tears)
             torn = m.seenMs;
         if (!q.flies || !regionOf(q.from).s || !regionOf(q.to).s)

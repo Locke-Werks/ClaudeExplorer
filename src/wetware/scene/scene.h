@@ -154,6 +154,11 @@ struct Message {
     int          to   = -1;
     Text         words;
     std::int64_t seenMs = 0;   // when it came into the scene, 0 when unseen
+
+    // Delivered while nobody could see it, and flown afterwards. Then `seenMs` is
+    // when it starts and may lie in the future, and the words begin with the time
+    // of the delivery. There are no events for it: it is not happening now.
+    bool past = false;
 };
 
 struct Conflict {

@@ -6,7 +6,9 @@
 #include "transcript_text.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <type_traits>
 #include <utility>
 
@@ -29,6 +31,18 @@ constexpr int kMostDepth = 3;
 Text words(const std::string& s)
 {
     return TextMaker::make(cleanText(s));
+}
+
+// What tells a past message from one that is sent now, in every look.
+Text pastWords(std::int64_t atMs, const Text& said)
+{
+    const std::time_t at = static_cast<std::time_t>(atMs / 1000);
+    std::tm           local{};
+    if (localtime_s(&local, &at) != 0)
+        return said;
+    char head[32];
+    std::snprintf(head, sizeof head, "earlier %02d:%02d", local.tm_hour, local.tm_min);
+    return TextMaker::make(said.empty() ? std::string(head) : std::string(head) + "  " + said.str());
 }
 
 std::string cardId(const gui::AgentCard& c)
@@ -218,6 +232,8 @@ Scene SceneKeeper::update(const Reading& r)
     now_        = r.nowMs;
     seen_       = started_ && wasWatched_ && r.watched;
     wasWatched_ = r.watched;
+    if (!started_)
+        firstMs_ = now_;
     if (!seen_) {
         // Whatever happened up to here, nobody saw it.
         quietMs_ = now_;
@@ -677,6 +693,7 @@ void SceneKeeper::takeMessages(const Reading& r)
             tell(EventKind::MessageLands, e.m.atMs + kFlyMs, m.from, e.m.key, agent, m.to);
         }
         charging_.erase(m.id);
+        e.missed = started_ && (!seen_ || e.m.atMs < quietMs_) && e.m.atMs >= firstMs_;
 
         const auto at = std::upper_bound(messages_.begin(), messages_.end(), e.m.atMs,
                                          [](std::int64_t ms, const MessageEntry& x) { return ms < x.m.atMs; });
@@ -685,6 +702,52 @@ void SceneKeeper::takeMessages(const Reading& r)
     for (MessageEntry& e : messages_) {
         if (e.m.words.empty())
             e.m.words = words(known(e.id).words);
+    }
+    planPast(r.watched);
+}
+
+// Gives the missed messages their turns. One that is confirmed late changes the
+// turns of those that wait, so that they stay in the order of time.
+void SceneKeeper::planPast(bool watched)
+{
+    if (!watched) {
+        // One that had not landed when the picture went was not seen either.
+        for (MessageEntry& e : messages_) {
+            if (e.m.seenMs == 0 || now_ >= e.m.seenMs + kFlyMs)
+                continue;
+            e.missed   = true;
+            e.m.past   = false;
+            e.m.seenMs = 0;
+        }
+        return;
+    }
+    if (std::none_of(messages_.begin(), messages_.end(), [](const MessageEntry& e) { return e.missed; }))
+        return;
+
+    std::int64_t               next  = now_ + kPastWaitMs;
+    std::size_t                flown = 0;   // since the return
+    std::vector<MessageEntry*> waiting;
+    for (MessageEntry& e : messages_) {
+        if (e.m.past && e.m.seenMs >= quietMs_ && e.m.seenMs <= now_) {
+            ++flown;
+            next = std::max(next, e.m.seenMs + kPastGapMs);
+        } else if (e.missed || (e.m.past && e.m.seenMs > now_)) {
+            e.missed   = false;
+            e.m.past   = false;
+            e.m.seenMs = 0;
+            if (here(e.from) && here(e.to))
+                waiting.push_back(&e);
+        }
+    }
+
+    const std::size_t room = kPastMost - std::min(flown, kPastMost);
+    for (std::size_t i = waiting.size() - std::min(waiting.size(), room); i < waiting.size(); ++i) {
+        Message& m = waiting[i]->m;
+        if (next + kPastGapMs >= m.atMs + kHourMs)
+            continue;   // its hour ends before its turn does
+        m.past   = true;
+        m.seenMs = next;
+        next += kPastGapMs;
     }
 }
 
@@ -841,6 +904,8 @@ Scene SceneKeeper::build(const Reading& r) const
         out.messages.push_back(e.m);
         out.messages.back().from = from;
         out.messages.back().to   = to;
+        if (e.m.past)
+            out.messages.back().words = pastWords(e.m.atMs, e.m.words);
     }
 
     for (const gui::ConflictEdge& e : r.conflicts) {
@@ -903,7 +968,7 @@ public:
     }
     void operator()(const TaskList& t) { all(t.key, t.session, t.done, t.items, t.life); }
     void operator()(const Call& c) { all(c.atMs, c.session, c.agent, c.who, c.tool, c.text, c.seenMs); }
-    void operator()(const Message& m) { all(m.key, m.atMs, m.from, m.to, m.words, m.seenMs); }
+    void operator()(const Message& m) { all(m.key, m.atMs, m.from, m.to, m.words, m.seenMs, m.past); }
     void operator()(const Conflict& c) { all(c.a, c.b, c.sameFile, c.name); }
     void operator()(const Event& e) { all(e.kind, e.atMs, e.session, e.agent, e.to, e.subject, e.seenMs); }
 

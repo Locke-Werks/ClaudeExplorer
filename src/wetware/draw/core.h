@@ -115,6 +115,7 @@ struct Flight {
     int          index = 0;        // into Scene::messages
     int          from = 0, to = 0;
     std::int64_t age = 0;          // ms since it began to charge, see flightTime
+    std::int64_t old = 0;          // ms for its trace: a past message has cooled since its delivery
     bool         flies = false;    // false when it was delivered before anyone looked
 };
 inline constexpr std::int64_t kWarmMs  = 60'000;
@@ -132,7 +133,9 @@ struct FlightInk {
 // on their head. `path` is called with the Flight.
 void flights(Frame& f, const FlightInk& ink, const std::function<Curve(const Flight&)>& path);
 
-// For a look that draws the path itself: the messages younger than an hour.
+// For a look that draws the path itself: the messages younger than an hour, oldest
+// first. A past one that flies comes last, so that it never takes the place of a live
+// one, and one that waits for its turn is left out.
 std::vector<Flight> flightsOf(const Frame& f);
 // The words riding behind the head at `head` (0 to 1) on a path of length L.
 void flightWords(Frame& f, const Message& m, const std::function<V3(float)>& at, float L,

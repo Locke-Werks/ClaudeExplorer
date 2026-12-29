@@ -84,12 +84,19 @@ struct Beat {
 // Louder is higher. Rests, charges and launches are only the way to something.
 int loudness(EventKind k);
 
+// The room of a past message. Far below the .4 that a live one gets when it follows
+// another, or the two would look alike.
+inline constexpr float kPastRoom = .12f;
+
 // The room of a message that began to charge, while it charges and flies: that of its
 // launch, and from the impact on that of its impact.
 float roomOf(const std::vector<Beat>& all, Key message);
 
 // All that has begun, oldest first. Two big moments of one session come one after
 // the other: the second waits until the first has struck, at most a second.
+//
+// A past message has its launch in here, with kPastRoom, and nothing else. It changes
+// nothing about the others.
 std::vector<Beat> beats(const Scene& s, std::int64_t now);
 
 // The youngest of a kind at a session or, with `subject`, about one thing. Null

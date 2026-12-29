@@ -33,6 +33,8 @@ wet::Scene burst(wet::Scene s);
 // opens half a second after it.
 wet::Scene withMessage(wet::Scene s, int from, int to);
 wet::Scene withArrival(wet::Scene s, int session);
+// The same message as one that was delivered twenty minutes before madeMs, unseen.
+wet::Scene withPast(wet::Scene s, int from, int to);
 
 // Reads a scene in the format of the prototype's data folder. For pictures from
 // recorded scenes that stay outside the repository. False with a message.

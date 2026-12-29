@@ -33,6 +33,7 @@ set(WETWARE_LINK_test_host    wet_host)
 set(WETWARE_LINK_test_pause   wet_pause)
 set(WETWARE_LINK_test_shell   wet_shell)
 set(WETWARE_LINK_test_app     wet_app wet_looks)
+set(WETWARE_LINK_test_missed_messages wet_feed)
 
 foreach(_file IN LISTS _tests)
     get_filename_component(_name "${_file}" NAME_WE)

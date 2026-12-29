@@ -797,6 +797,26 @@ Scene withMessage(Scene s, int from, int to)
     return s;
 }
 
+Scene withPast(Scene s, int from, int to)
+{
+    wet::Message m;
+    m.key    = wet::keyOf("past-message");
+    m.atMs   = s.madeMs - 20 * 60'000;
+    m.seenMs = s.madeMs + 2000;
+    m.past   = true;
+    m.from   = from;
+    m.to     = to;
+    std::string said;
+    for (const wet::Message& old : s.messages)
+        if (old.from == from && old.to == to)
+            said = "  " + old.words.str();
+    m.words = wet::TextMaker::make("earlier 10:20" + said);
+    s.messages.insert(std::upper_bound(s.messages.begin(), s.messages.end(), m.atMs,
+                                       [](std::int64_t ms, const wet::Message& x) { return ms < x.atMs; }),
+                      std::move(m));
+    return s;
+}
+
 Scene withArrival(Scene s, int session)
 {
     wet::Session&      q  = s.sessions[static_cast<std::size_t>(session)];

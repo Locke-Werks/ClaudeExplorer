@@ -1121,7 +1121,7 @@ void buses(Now& n)
     };
     std::map<std::pair<int, int>, Bus> bus;
     for (const Fly& m : n.flies) {
-        const float hour = 1 - m.q.age / static_cast<float>(kLinkMs);
+        const float hour = 1 - m.q.old / static_cast<float>(kLinkMs);
         Bus&        b    = bus.try_emplace(std::minmax(m.q.from, m.q.to), Bus{&m, 0}).first->second;
         if (m.q.age > b.oldest->q.age)
             b.oldest = &m;
@@ -1224,14 +1224,14 @@ void messages(Now& n)
 {
     Canvas& g = n.g;
     for (const Fly& m : n.flies) {
-        if (m.q.age > kWarmMs)
+        if (!m.q.flies && m.q.old > kWarmMs)
             continue;
         const Trace&   t    = m.way;
         const float    head = m.head();
         const Message& msg  = n.f.scene.messages[static_cast<std::size_t>(m.q.index)];
 
         // Warm where the light has been.
-        const float left = 1 - m.q.age / static_cast<float>(kWarmMs);
+        const float left = std::max(0.f, 1 - m.q.old / static_cast<float>(kWarmMs));
         const float warm = left * left * m.there;
         run(g, t, 0, head, 3, 3, kPale * (.9f * warm));
         run(g, t, 0, head, 26, 26, kAmber * (.10f * warm));

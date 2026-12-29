@@ -152,6 +152,24 @@ std::vector<Beat> beats(const Scene& s, std::int64_t now)
                      [](const Beat& a, const Beat& b) { return a.age > b.age; });
     rank(out);
     calm(out);
+
+    // After the ranking, so that nothing live waits or steps back for them.
+    const std::size_t live = out.size();
+    for (const Message& m : s.messages) {
+        if (!m.past || m.seenMs > now || now - m.seenMs > kEventMs)
+            continue;
+        Beat b;
+        b.kind    = EventKind::MessageLaunches;
+        b.session = b.from = m.from;
+        b.subject = m.key;
+        b.atMs    = m.atMs;
+        b.age     = static_cast<float>(now - m.seenMs) / 1000;
+        b.room    = kPastRoom;
+        out.push_back(b);
+    }
+    if (out.size() > live)
+        std::stable_sort(out.begin(), out.end(),
+                         [](const Beat& a, const Beat& b) { return a.age > b.age; });
     return out;
 }
 

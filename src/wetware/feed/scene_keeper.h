@@ -73,6 +73,13 @@ public:
     // times a second. A turn that does not last that long is not shown.
     static constexpr std::int64_t kFlipMs = 400;
 
+    // Messages delivered while nobody could see them fly when somebody can again:
+    // the newest kPastMost, the oldest of them first and one after the other. The
+    // gap lets one ring out before the next one starts.
+    static constexpr std::size_t  kPastMost   = 8;
+    static constexpr std::int64_t kPastWaitMs = 1000;
+    static constexpr std::int64_t kPastGapMs  = 4500;
+
     // At most that many tool boxes for each session, the newest.
     static constexpr std::size_t kToolBoxes = 16;
 
@@ -108,6 +115,7 @@ private:
     struct MessageEntry {
         std::string id, from, to;
         Message     m;
+        bool        missed = false;   // has yet to get its turn, see planPast
     };
     struct EventEntry {
         Event       e;
@@ -131,6 +139,7 @@ private:
     void takeCalls(const Reading& r);
     void takeResults(const Reading& r);
     void takeMessages(const Reading& r);
+    void planPast(bool watched);
     void leaveWith(const std::string& session);
     void dropOld();
     void findNextChange();
@@ -166,6 +175,7 @@ private:
 
     std::int64_t now_        = 0;
     std::int64_t quietMs_    = 0;
+    std::int64_t firstMs_    = 0;   // of the first scene; nothing from before it is flown
     std::int64_t nextMs_     = 0;
     bool         started_    = false;
     bool         wasWatched_ = false;

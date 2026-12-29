@@ -746,7 +746,8 @@ TEST(resumeShowsThePresent)
     s = w.at(T0 + 4000);
     CHECK(s.events.empty() && s.quietBeforeMs == T0 + 4000 && s.calls.size() == 4);
 
-    // Confirmed late, but sent and delivered before. It does not fly.
+    // Confirmed late, but sent and delivered before. It has no events: see
+    // test_missed_messages.cpp.
     w.r.messages = {{"m1", "b", "a", T0 + 3950}};
     w.r.log      = {call("b", "c3", T0 + 3990), call("b", "c4", T0 + 4100)};
     s = w.at(T0 + 4500);

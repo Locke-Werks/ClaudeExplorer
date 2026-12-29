@@ -305,7 +305,7 @@ void App::update()
     }
     desktop_->setChecking(!s.hidden && state.systemVisible && !shown.empty());
 
-    // The feed first: what happened while nobody looked must not fly later.
+    // The feed first: what happened while nobody looked must not pass for new.
     visible_ = visible.size();
     feed_->setWatched(!visible.empty());
     loop_->setVisible(std::move(visible));

@@ -282,6 +282,9 @@ bool Stage::moving(std::int64_t now) const
         return true;
     if (!scene_)
         return false;
+    if (std::any_of(scene_->messages.begin(), scene_->messages.end(),
+                    [&](const Message& m) { return m.past && now - m.seenMs < kExitMs; }))
+        return true;
     return std::any_of(scene_->events.begin(), scene_->events.end(), [&](const Event& e) {
         return e.atMs <= now && now - e.atMs < kExitMs;
     });

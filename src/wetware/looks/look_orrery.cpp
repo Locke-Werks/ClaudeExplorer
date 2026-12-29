@@ -898,7 +898,7 @@ void Picture::messages()
     for (const Flight& q : flightsOf(f_)) {
         const Message& m = s_.messages[static_cast<std::size_t>(q.index)];
         // The picture jolts for a landing, and not again for ten seconds.
-        const bool jolts = m.seenMs != 0 && (jolted == 0 || m.seenMs - jolted >= 10'000);
+        const bool jolts = m.seenMs != 0 && !m.past && (jolted == 0 || m.seenMs - jolted >= 10'000);
         if (jolts)
             jolted = m.seenMs;
         Dial &from = dialAt(q.from), &to = dialAt(q.to);

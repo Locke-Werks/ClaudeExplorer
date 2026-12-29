@@ -134,16 +134,21 @@ std::vector<Flight> flightsOf(const Frame& f)
     for (std::size_t i = 0; i < f.scene.messages.size(); ++i) {
         const Message&     m   = f.scene.messages[i];
         const std::int64_t age = f.now - (m.seenMs != 0 ? m.seenMs : m.atMs);
-        if (age < 0 || age > kLinkMs)
+        const std::int64_t old = m.past ? f.now - m.atMs : age;
+        if (age < 0 || old > kLinkMs)
             continue;
         Flight q;
         q.index = static_cast<int>(i);
         q.from  = m.from;
         q.to    = m.to;
         q.age   = age;
+        q.old   = old;
         q.flies = m.seenMs != 0 && age < kFlyMs + kRingMs;
         out.push_back(q);
     }
+    std::stable_partition(out.begin(), out.end(), [&](const Flight& q) {
+        return !q.flies || !f.scene.messages[static_cast<std::size_t>(q.index)].past;
+    });
     return out;
 }
 
@@ -205,8 +210,8 @@ void flights(Frame& f, const FlightInk& ink, const std::function<Curve(const Fli
 
         // The trace: warm for a minute, then faint for the rest of the hour. It is
         // only as long as the message has come.
-        const float warm = std::max(0.f, 1 - q.age / static_cast<float>(kWarmMs));
-        const float hour = 1 - q.age / static_cast<float>(kLinkMs);
+        const float warm = std::max(0.f, 1 - q.old / static_cast<float>(kWarmMs));
+        const float hour = 1 - q.old / static_cast<float>(kLinkMs);
         if (reach > 0)
             stroke(g, c, 40, w * .5f, w * .5f, ink.link * hour + ink.cold * (.55f * warm * warm),
                    there, there, 0, reach);

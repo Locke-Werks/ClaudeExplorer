@@ -12,7 +12,7 @@
 // prints the time on the card. --flicker measures a series and writes no pictures.
 // --burst puts many big events into one second of a made-up scene. --message 0,2 lets
 // the first session of any scene send the third a message at 2 s, and --arrival 1 lets
-// the second one open at 0.5 s.
+// the second one open at 0.5 s. --past makes the message one that was missed.
 #include "scenes.h"
 
 #include "feed/feed.h"
@@ -48,7 +48,7 @@ struct Options {
     int          madeUp = -1, W = 2940, H = 1848, frames = 1, bench = 0;
     float        ui = 1;
     double       t = 0, step = 1.0 / 60;
-    bool         live = false, gpu = false, check = false, light = false, flicker = false, burst = false;
+    bool         live = false, gpu = false, check = false, light = false, flicker = false, burst = false, past = false;
     double       liveSeconds = 3;
     int          arrival = -1, from = -1, to = -1;
 };
@@ -76,6 +76,7 @@ bool parse(int argc, wchar_t** argv, Options& o)
         else if (a == L"--light") o.light = true;
         else if (a == L"--flicker") o.flicker = true;
         else if (a == L"--burst") o.burst = true;
+        else if (a == L"--past") o.past = true;
         else if (a == L"--arrival") o.arrival = _wtoi(next().c_str());
         else if (a == L"--message") {
             if (swscanf_s(next().c_str(), L"%d,%d", &o.from, &o.to) != 2)
@@ -341,7 +342,8 @@ int wmain(int argc, wchar_t** argv)
             return 1;
         }
         scene = std::make_shared<const Scene>(o.arrival >= 0 ? check::withArrival(*scene, o.arrival)
-                                                             : check::withMessage(*scene, o.from, o.to));
+                                                 : o.past ? check::withPast(*scene, o.from, o.to)
+                                                          : check::withMessage(*scene, o.from, o.to));
         live.reset();
     }
 

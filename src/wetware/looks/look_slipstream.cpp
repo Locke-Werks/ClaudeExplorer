@@ -2106,7 +2106,7 @@ void messages(Frame& f, const Tunnel& u, const std::vector<Lane>& lanes, const s
         const Message& m     = f.scene.messages[static_cast<std::size_t>(q.index)];
         const Curve    c     = messagePath(u, a, b, m.key);
         const float    there = std::min(a.there, b.there), w = 4.2f * u.px;
-        const float    age   = static_cast<float>(q.age);
+        const float    age   = static_cast<float>(q.old);
         const float    warm  = std::max(0.f, 1 - age / kWarmMs), hour = 1 - age / kLinkMs;
         const FlightTime time = flightTime(q.age);
         // It is only as long as the message has come.
@@ -2157,7 +2157,8 @@ void messages(Frame& f, const Tunnel& u, const std::vector<Lane>& lanes, const s
         const float after = std::max(0.f, time.landed), gone = sat(after / .30f);
         const float tail = std::min(1.f, std::max(0.f, h - .52f) + (after > 0 ? .52f * ease(gone) : 0));
         // Even one that has to share the moment stays the brightest thing in the air.
-        const float bright = there * (.55f + .45f * room);
+        // A past one does not.
+        const float bright = m.past ? .25f * there : there * (.55f + .45f * room);
         wake(g, u, c, h, std::max(0.f, h - .75f), after, .9f * bright);
         if (tail < h) {
             stroke(g, c, 46, .5f * u.px, w * 2.4f * (1 - gone), hot * bright, 0, 1, tail, h);
@@ -2288,7 +2289,7 @@ std::vector<Front> impacts(Frame& f, const Tunnel& u, std::vector<Lane>& lanes, 
     std::int64_t  torn = 0;
     for (const Flight& q : flightsOf(f)) {
         const Message& m     = f.scene.messages[static_cast<std::size_t>(q.index)];
-        const bool     tears = m.seenMs != 0 && (torn == 0 || m.seenMs - torn >= 10'000);
+        const bool     tears = m.seenMs != 0 && !m.past && (torn == 0 || m.seenMs - torn >= 10'000);
         if (tears)
             torn = m.seenMs;
         Lane &a = lanes[static_cast<std::size_t>(q.from)], &b = lanes[static_cast<std::size_t>(q.to)];
