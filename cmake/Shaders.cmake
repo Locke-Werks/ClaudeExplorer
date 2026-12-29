@@ -11,6 +11,9 @@ include_guard(GLOBAL)
 
 set(WET_SHADER_DIR "${CMAKE_CURRENT_LIST_DIR}/../src/wetware/render/shaders")
 cmake_path(NORMAL_PATH WET_SHADER_DIR)
+# This file is read once, in whichever folder includes it first, and the functions
+# below run in others, where an ordinary variable would be empty.
+set(WET_SHADER_DIR "${WET_SHADER_DIR}" CACHE INTERNAL "")
 
 # The SDK of the build first. WindowsSdkVerBinPath is set in a developer prompt,
 # which Ninja builds run in. The newest installed SDK is the last resort.
