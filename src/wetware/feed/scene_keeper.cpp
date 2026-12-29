@@ -3,6 +3,7 @@
 #include "feed/clean_text.h"
 #include "scene/text_maker.h"
 #include "strutil.h"
+#include "transcript_text.h"
 
 #include <algorithm>
 #include <cstring>
@@ -338,7 +339,7 @@ void SceneKeeper::takeSessions(const Reading& r)
         s.name       = words(card->name);
         s.folder     = words(leafOf(card->cwd));
         s.activity   = words(shortToolLine(card->activity));
-        s.prompt     = words(card->prompt);
+        s.prompt     = words(gui::promptLine(card->prompt));
         s.attention  = state == State::NeedsYou ? words(card->attention) : Text();
         if (state != State::Awaiting)
             s.awaits = {};

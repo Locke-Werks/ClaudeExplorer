@@ -301,6 +301,42 @@ private slots:
         QVERIFY(transcriptTail(dir.path().toStdWString() + L"/none.jsonl", 3).empty());
     }
 
+    void theTagsAroundATurnAreNotShown()
+    {
+        const std::string note = "<task-notification>\n<task-id>b1</task-id>\n<summary>Monitor event: "
+                                 "\"lamps\"</summary>\n<event>7 lit</event>\n</task-notification>";
+        QCOMPARE(promptLine(note), std::string("Monitor event: \"lamps\""));
+        // As the hook logs it: joined to one line and cut.
+        QCOMPARE(promptLine("<task-notification> <task-id>b1</task-id> <summary>Lamps lit</summary> <ev..."),
+                 std::string("Lamps lit"));
+        QCOMPARE(promptLine("<task-notification> <task-id>b1</task-id> <summary>Lamps li</su..."),
+                 std::string("Lamps li"));
+        QVERIFY(promptLine("<task-notification> <task-id>b1</ta...").empty());
+        QVERIFY(promptLine("<task-notification> <task-...").empty());
+        QCOMPARE(promptLine("<cross-session-message from=\"a\">\nTwo lamps\n</cross-session-message>"),
+                 std::string("Two lamps"));
+        QCOMPARE(promptLine("<system-reminder>\nnot for people\n</system-reminder>\n\n  Light it"),
+                 std::string("Light it"));
+        QVERIFY(promptLine("<system-reminder>\nnot for people\n</system-reminder>").empty());
+
+        // What a person wrote stays as it is, with tags of its own too.
+        for (const char* own : {"<div>why is this red</div>", "<status>is odd</status>", "a < b",
+                                "what does <task-notification> mean", "<", "why </summary>"})
+            QCOMPARE(promptLine(own), std::string(own));
+
+        QTemporaryDir  dir;
+        const fs::path file = fs::path(dir.path().toStdWString()) / L"tags.jsonl";
+        append(file, said("<b>said</b> <summary>"));
+        append(file, R"({"type":"user","message":{"content":)" + quoted(note) + "}}");
+        append(file, R"({"type":"user","message":{"content":[{"type":"text","text":)" + quoted(note)
+                         + "}]}}");
+        append(file, R"({"type":"user","message":{"content":)"
+                         + quoted("<system-reminder>\nnot for people\n</system-reminder>") + "}}");
+        QCOMPARE(texts(transcriptTail(file, 9)),
+                 (Lines{"<b>said</b> <summary>", "Monitor event: \"lamps\"",
+                        "Monitor event: \"lamps\"", "7 lit"}));
+    }
+
     void aSessionsTranscriptIsInItsProject()
     {
         const Variable home(L"CX_CLAUDE_HOME", L"C:\\made up\\claude");

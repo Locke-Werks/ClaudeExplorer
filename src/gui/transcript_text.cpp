@@ -34,6 +34,116 @@ std::string firstLine(std::string_view text)
     return {};
 }
 
+// Claude Code wraps what it puts into a user turn itself in tags. The tags are the
+// format of the session and say nothing. Only the names it uses count: a prompt may
+// begin with markup of its own.
+struct Tag {
+    std::string_view name;
+    std::size_t      length = 0;   // 0 when there is none
+    bool             closes = false;
+};
+
+Tag tagAt(std::string_view text)
+{
+    if (!text.starts_with('<'))
+        return {};
+    Tag               t;
+    const std::size_t from = text.starts_with("</") ? 2 : 1;
+    const std::size_t to   = text.find_first_of(" >\n", from);
+    const std::size_t end  = text.find('>');
+    if (to == std::string_view::npos || end == std::string_view::npos)
+        return {};
+    t.name   = text.substr(from, to - from);
+    t.length = end + 1;
+    t.closes = from == 2;
+    return t;
+}
+
+// The lines of a user turn without that wrapping, trimmed and not empty.
+class UserLines {
+public:
+    explicit UserLines(std::string_view text)
+        : rest_(cx::trim(text)), notification_(rest_.starts_with("<task-notification"))
+    {
+        const Tag t = tagAt(rest_);
+        wrapped_    = t.length > 0 && wraps(t.name);
+    }
+
+    // Empty at the end.
+    std::string_view next()
+    {
+        for (;;) {
+            rest_ = cx::trim(rest_);
+            if (rest_.empty())
+                return {};
+            if (const Tag t = tagAt(rest_); t.length > 0) {
+                if (!t.closes && hides(t.name)) {
+                    const std::string end = "</" + std::string(t.name) + ">";
+                    const std::size_t at  = rest_.find(end);
+                    rest_ = at == std::string_view::npos ? std::string_view()
+                                                         : rest_.substr(at + end.size());
+                    continue;
+                }
+                if (hides(t.name) || wraps(t.name)) {
+                    rest_.remove_prefix(t.length);
+                    continue;
+                }
+            }
+
+            // A tag ends the line only in a turn that is wrapped: elsewhere a person may
+            // write about one.
+            std::size_t end = std::min(rest_.find('\n'), rest_.size());
+            if (wrapped_)
+                end = std::min(end, nextTag(end));
+            const std::string_view line = cx::trim(rest_.substr(0, end));
+            rest_.remove_prefix(end);
+            if (!line.empty())
+                return line;
+            // Half a tag at a cut.
+            if (end == 0)
+                return {};
+        }
+    }
+
+private:
+    // The first known tag before `end`, or what is left of one where the text was cut.
+    std::size_t nextTag(std::size_t end) const
+    {
+        for (std::size_t at = rest_.find('<'); at < end; at = rest_.find('<', at + 1)) {
+            const Tag t = tagAt(rest_.substr(at));
+            if (t.length > 0 ? hides(t.name) || wraps(t.name)
+                             : rest_.find('>', at) == std::string_view::npos)
+                return at;
+        }
+        return end;
+    }
+
+    // What is in these is for Claude or for the program, not for a reader.
+    bool hides(std::string_view name) const
+    {
+        if (name == "system-reminder" || name == "local-command-caveat")
+            return true;
+        return notification_ && (name == "task-id" || name == "tool-use-id" ||
+                                 name == "output-file" || name == "status" || name == "note");
+    }
+    bool wraps(std::string_view name) const
+    {
+        constexpr std::string_view kNames[] = {
+            "task-notification",    "fork-boilerplate", "cross-session-message",
+            "agent-message",
+            "local-command-stdout", "command-name",     "command-message",
+            "command-args",         "bash-input",       "bash-stdout",
+            "bash-stderr"};
+        if (std::find(std::begin(kNames), std::end(kNames), name) != std::end(kNames))
+            return true;
+        return notification_ && (name == "summary" || name == "event" || name == "result");
+    }
+
+    std::string_view rest_;
+    bool             notification_;
+    bool             wrapped_ = false;
+};
+
 std::string cutTo(std::string s, std::size_t max)
 {
     if (s.size() <= max)
@@ -137,7 +247,7 @@ std::vector<OutputLine> parseWindow(const fs::path& file, std::int64_t window, s
         // A user turn whose content is a bare string is the prompt it was given.
         if (content->type == json::Value::Type::String) {
             if (type == "user")
-                push(firstLine(content->string), OutputLine::Tone::Quiet);
+                push(promptLine(content->string), OutputLine::Tone::Quiet);
             continue;
         }
         if (content->type != json::Value::Type::Array)
@@ -152,6 +262,12 @@ std::vector<OutputLine> parseWindow(const fs::path& file, std::int64_t window, s
                 // terminal would scroll.
                 std::string_view body = block.find("text") ? std::string_view(block.find("text")->string)
                                                            : std::string_view();
+                if (type == "user") {
+                    UserLines of(body);
+                    for (std::string_view l = of.next(); !l.empty(); l = of.next())
+                        push(std::string(l), OutputLine::Tone::Plain);
+                    continue;
+                }
                 while (!body.empty()) {
                     const std::size_t at = body.find('\n');
                     const std::string_view l = cx::trim(body.substr(0, at));
@@ -218,6 +334,11 @@ fs::path sessionTranscript(const std::string& sessionId, const fs::path& cwd)
     if (home.empty() || sessionId.empty() || cwd.empty())
         return {};
     return senderTranscript(home, cwd, sessionId, {});
+}
+
+std::string promptLine(std::string_view text)
+{
+    return std::string(UserLines(text).next());
 }
 
 std::vector<OutputLine> transcriptTail(const fs::path& transcript, std::size_t lines)

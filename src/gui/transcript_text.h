@@ -22,6 +22,11 @@ namespace cx::gui {
 // own: see senderTranscript in message_finder.h.
 fs::path sessionTranscript(const std::string& sessionId, const fs::path& cwd);
 
+// The first line of a user turn that says something, trimmed. Tags that Claude Code
+// itself puts around a turn, and what is in it for Claude only, are left out. Empty
+// when nothing else is there. `text` may have been cut or joined to one line.
+std::string promptLine(std::string_view text);
+
 // The last `lines` rows a transcript would show in a terminal, oldest first,
 // each cut to kTermChars: what was said, the tools called, and the first line of
 // each result. A file that has not changed is not read again by the same thread.
