@@ -472,21 +472,21 @@ Camera at 2940 pixels: a circle of 88 pixels in 25 s, 24 pixels in depth and 0.0
 
 ### Cerebrum in motion
 
-Camera: up to 0.032 rad sideways, 0.014 rad up and down, 70 units to the side. The brain turns about 30 degrees each way in 41 s, the panels do not.
+Camera: a circle of 240 units in x and y in 25 s at even speed, without rotation. The lens shifts against it, so the brain keeps its place and everything else slides by its depth. The brain turns by 0.54 rad each way from two overlapping swings of 41 and 15.7 s and nods by 0.10 rad, so it never stands still. The panels do not turn.
 
 | Event | Choreography |
 |---|---|
 | Always | Light flows along the folds of working regions. Shafts in the color of each region turn with the brain, dust falls through the projector cone, a slice travels through the brain. The projection ripples softly by a few percent |
-| Tool call | A spark runs down the leader line and strikes the region after 0.16 s, gold light spreads into the folds first |
-| Result | A pale green ripple runs back, the new row types itself in |
-| Message | The region of the sender gathers light, a bolt dives through the inside and lights the tissue it passes while the rest dims. On impact the picture tears for 85 ms and a wave travels over the curved surface of the whole brain |
-| Session appears | A spark hits a dark area, light fills the folds until 1.47 s, two points draw the border, the region ignites at 1.62 s, the leader line shoots out, the terminal opens |
+| Tool call | A spark runs down the leader line and strikes the region after 0.16 s. Gold cracks run from that point along the folds, bleed into the neighboring regions and cool to dark orange in about 1.5 s |
+| Result | A pale green thread follows the nearest fold from the call to the leader line in 0.34 s and reaches the terminal 0.22 s later, the new row types itself in |
+| Message | The region of the sender gathers light, a bolt dives through the inside and lights the tissue it passes. Only the receiving region dims before the impact. Then the bolt breaks out with shards and sparks, the picture tears for 85 ms, and a wave travels over the curved surface of the whole brain and pushes the haze aside |
+| Session appears | A spark hits a dark area, light fills the folds until 1.47 s, two small sparks close the border from 1.10 to 1.65 s, which throws off grains, the leader line shoots out, the terminal opens |
 | Session ends | The leader line retracts, light drains to one point until 1.58 s, the border crumbles into grains that fall into the cone |
 | Subagent born | A piece of light lifts off the region on a thread and bursts into its panel at 0.90 s |
-| Subagent finishes | The panel collapses, the point runs back along the thread and sinks in with a ripple at 0.95 s |
-| Starts waiting | Red creeps in from the border, at 1.2 s a beam slams into the ceiling, red light stands in the haze |
+| Subagent finishes | The panel collapses, the light runs back along the thread and soaks into the folds at 0.95 s |
+| Starts waiting | The region dims for 0.3 s, red moves in from the border, at 1.2 s a beam slams into the ceiling, red light stands in the haze. Two heavy swells 0.85 s apart, then a soft one every 2.6 s, always from the border inward |
 | Wakes | The beam breaks into pieces that turn green and fall, green sweeps the region in 1.5 s |
-| Compaction | The points of light rush together within 0.75 s, strike, and flow apart again |
+| Compaction | The points of light rush together within 0.75 s while the folds run inward, hold until 1.55 s, and flow apart again |
 
 ### Substrate in motion
 
@@ -608,7 +608,7 @@ Weight and drag. Everything has a bow wave and swings after. Camera: drifts with
 
 **Several monitors.** One host window and one swap chain per monitor, one device per graphics adapter. Each monitor has the look of the tray menu; the primary monitor shows all sessions, and further monitors show the same scene laid out for their shape. A monitor can be switched off in the settings. The adapter is found through the output that owns the monitor: this machine has two adapters named RTX 4090, and the virtual display reports a third id of its own.
 
-**Frame rate.** A steady 60 frames a second whenever the picture is visible, because camera, haze and sessions always move. Smoothness comes before saving power. A waitable swap chain with one frame of latency sets the pace, and the scene is a function of time, so a change of rate does not change speed. The user can fix the rate at 30.
+**Frame rate.** A steady 60 frames a second whenever the picture is visible, because camera, haze and sessions always move. Smoothness comes before saving power. A waitable swap chain with one finished frame in reserve sets the pace, and the scene is a function of time, so a change of rate does not change speed. The user can fix the rate at 30.
 
 ### GPU budget
 
@@ -616,20 +616,22 @@ The budget for every look is 2 ms a frame at 2940x1848, as the 95th percentile, 
 
 | | Still picture version, nine sessions | Still picture version, quiet | With motion |
 |---|---|---|---|
-| Cortex | 0.21 ms | 0.17 ms | Prototype, final measurement open |
-| Substrate | 0.23 ms | 0.17 ms | Not built |
-| Orrery | 0.20 ms | 0.17 ms | Not built |
-| Cerebrum | 0.48 ms | 0.42 ms | Prototype, final measurement open |
-| Arcology | 0.29 ms | 0.21 ms | Not built |
-| Slipstream | 0.27 ms | 0.23 ms | Not built |
-| Ridgeline | 0.39 ms | 0.20 ms | Not built |
-| Abyss | 0.27 ms | 0.18 ms | Not built |
+| Cortex | 0.21 ms | 0.17 ms | 0.65 to 0.66 ms, 95th percentile 1.33 to 1.48 ms |
+| Substrate | 0.23 ms | 0.17 ms | Not in the prototype |
+| Orrery | 0.20 ms | 0.17 ms | Not in the prototype |
+| Cerebrum | 0.48 ms | 0.42 ms | 1.03 to 1.04 ms, 95th percentile 1.94 to 2.24 ms |
+| Arcology | 0.29 ms | 0.21 ms | Not in the prototype |
+| Slipstream | 0.27 ms | 0.23 ms | Not in the prototype |
+| Ridgeline | 0.39 ms | 0.20 ms | Not in the prototype |
+| Abyss | 0.27 ms | 0.18 ms | Not in the prototype |
+
+The values with motion come from three runs each over the whole recorded stretch, with about 10 percent other load on the card. Cerebrum was over the budget in one of three runs, so it has no reserve. Its slow moments did not repeat at the same places, which points to the other load. If it has to become cheaper, its haze and the folds of the brain are the largest parts.
 
 Medians by GPU timestamps on the RTX 4090 with no game running, drawn offscreen, so the cost of showing the picture is not included. Memory on the card was about 115 MB, the budget is 300 MB. Building a frame on the processor has a budget of 4 ms as the 95th percentile. Ridgeline took 4.6 ms in the still picture version and has to become cheaper.
 
-**First live run** on the desktop, 60 Hz and HDR: Cerebrum 58.6 frames a second with 31 frames over 25 ms, Cortex 59.4 with 10, and single gaps of up to 234 ms. The cause is not known yet. A steady 60 is therefore not proven. Not measured either: the effect on a running game, on the encoder and on a local model. Stage 4 measures all three, with the wallpaper visible on a second monitor.
+**First live run** on the desktop, 60 Hz and HDR: Cerebrum 58.6 frames a second with 31 frames over 25 ms, Cortex 59.4 with 10, and single gaps of up to 234 ms. Building a frame never took more than 1.3 ms in Cerebrum, so the drawing code was not the cause. Suspected are the missing reserve of a finished frame and the lowest GPU priority. The app therefore uses three buffers with one in reserve and normal priority. A steady 60 is not proven until it has run on the desktop that way. Not measured either: the effect on a running game, on the encoder and on a local model. Stage 4 measures all three, with the wallpaper visible on a second monitor.
 
-2 ms at 60 frames a second is 12 percent of the GPU. If the 95th percentile over 5 seconds goes over budget, the app first takes fewer steps through the haze and fewer particles, then smaller bloom sizes, and only then drops to 30 frames. It never drops data. It also asks Windows for low GPU priority, so a game goes first.
+2 ms at 60 frames a second is 12 percent of the GPU. If the 95th percentile over 5 seconds goes over budget, the app first takes fewer steps through the haze and fewer particles, then smaller bloom sizes, and only then drops to 30 frames. It never drops data. GPU priority is normal and can be changed. Whether a running game suffers is measured in stage 4. If it does, the priority goes down while a game runs.
 
 **Lost device.** Drop everything, find the adapter again, rebuild, and wait longer after each failed try. The scene lives outside the renderer and is not affected.
 
