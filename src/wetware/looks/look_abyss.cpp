@@ -1065,6 +1065,11 @@ V3 beadOf(const Medusa& m, std::int64_t atMs, std::int64_t now)
 void beads(Frame& f, const Medusa& m, float bw, float share)
 {
     const float calm = m.work + .55f * (1 - m.work);
+    // After a busy hour they touch each other and their light adds up to plain
+    // white. Smaller and dimmer ones stay beads.
+    const float crowd =
+        std::min(1.f, std::pow(200.f / std::max<std::size_t>(m.s->calls.size(), 1), .6f));
+    const float small = .55f + .45f * crowd;
     for (const std::int64_t h : m.s->calls) {
         const float age = (f.now - h) / 3'600'000.f;
         if (h > f.now || age >= 1)
@@ -1077,12 +1082,12 @@ void beads(Frame& f, const Medusa& m, float bw, float share)
         if (light < .01f)
             continue;
         const V3    p = beadOf(m, h, f.now);
-        const float r = (2.3f + 2.3f * y) * bw;
+        const float r = (2.3f + 2.3f * y) * bw * small;
         const Col   c = mix(mix(m.body, kPearl, .12f + .55f * y * y), Col{1, .09f, .07f}, m.need);
         // The halo of an old one cannot be seen.
         if (y > .25f)
-            f.g.glow(p, r * 4.2f, m.body * (.26f * light), 2.6f);
-        f.g.glow(p, r * 1.2f, c * (1.25f * light), .8f);
+            f.g.glow(p, r * 4.2f, m.body * (.26f * light * crowd), 2.6f);
+        f.g.glow(p, r * 1.2f, c * (1.25f * light * small), .8f);
     }
 }
 

@@ -25,8 +25,12 @@
 #include <string>
 #include <thread>
 
+#include <d3d11.h>
+#include <DirectXPackedVector.h>
 #include <objbase.h>
+#include <wrl/client.h>
 
+using Microsoft::WRL::ComPtr;
 using namespace cx;
 using namespace cx::wet;
 
@@ -38,7 +42,7 @@ struct Options {
     int          madeUp = -1, W = 2940, H = 1848, frames = 1, bench = 0;
     float        ui = 1;
     double       t = 0, step = 1.0 / 60;
-    bool         live = false, gpu = false, check = false;
+    bool         live = false, gpu = false, check = false, light = false;
     double       liveSeconds = 3;
 };
 
@@ -62,7 +66,8 @@ bool parse(int argc, wchar_t** argv, Options& o)
         else if (a == L"--seconds") o.liveSeconds = _wtof(next().c_str());
         else if (a == L"--gpu") o.gpu = true;
         else if (a == L"--check") o.check = true;
-        else if (a == L"--bench") o.bench = _wtoi(next().c_str());
+        else if (a == L"--light") o.light = true;
+        else if (a == L"--bench")o.bench = _wtoi(next().c_str());
         else if (a == L"--frames") o.frames = _wtoi(next().c_str());
         else if (a == L"--step") o.step = _wtof(next().c_str());
         else if (a == L"--t") o.t = _wtof(next().c_str());
@@ -100,6 +105,54 @@ ScenePtr live(double seconds)
     return last;
 }
 
+// The picture as an HDR display gets it, measured against its SDR white.
+bool printLight(Renderer& r, const Picture& p)
+{
+    Output o;
+    o.hdr      = true;
+    o.sdrWhite = 240;
+    o.peak     = 1.6f;   // as the app does
+
+    CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_R16G16B16A16_FLOAT, static_cast<UINT>(p.width),
+                               static_cast<UINT>(p.height), 1, 1, D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11Texture2D>        target, copy;
+    ComPtr<ID3D11RenderTargetView> view;
+    if (FAILED(r.device()->CreateTexture2D(&desc, nullptr, &target)) ||
+        FAILED(r.device()->CreateRenderTargetView(target.Get(), nullptr, &view)))
+        return false;
+    desc.BindFlags      = 0;
+    desc.Usage          = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    if (FAILED(r.device()->CreateTexture2D(&desc, nullptr, &copy)))
+        return false;
+    r.render(p, o, view.Get());
+    r.context()->CopyResource(copy.Get(), target.Get());
+    D3D11_MAPPED_SUBRESOURCE m{};
+    if (FAILED(r.context()->Map(copy.Get(), 0, D3D11_MAP_READ, 0, &m)))
+        return false;
+
+    const float white = o.sdrWhite / 80;
+    float       most  = 0;
+    std::size_t near_ = 0, over = 0;
+    for (int y = 0; y < p.height; ++y) {
+        const auto* row = reinterpret_cast<const std::uint16_t*>(
+            static_cast<const std::uint8_t*>(m.pData) + static_cast<std::size_t>(y) * m.RowPitch);
+        for (int x = 0; x < p.width; ++x, row += 4) {
+            using DirectX::PackedVector::XMConvertHalfToFloat;
+            const float light = std::max({XMConvertHalfToFloat(row[0]), XMConvertHalfToFloat(row[1]),
+                                          XMConvertHalfToFloat(row[2])}) / white;
+            most = std::max(most, light);
+            near_ += light > .8f;
+            over += light > 1.05f;
+        }
+    }
+    r.context()->Unmap(copy.Get(), 0);
+    const double all = static_cast<double>(p.width) * p.height / 100;
+    std::printf("light: brightest %.2f of white, %.3f%% above 0.8, %.3f%% above 1.05\n", most,
+                static_cast<double>(near_) / all, static_cast<double>(over) / all);
+    return true;
+}
+
 std::wstring numbered(const std::wstring& file, int i)
 {
     wchar_t n[16];
@@ -116,7 +169,7 @@ int wmain(int argc, wchar_t** argv)
     if (!parse(argc, argv, o)) {
         std::fprintf(stderr, "wetshot --look <id> (--made-up <n> | --scene <file> | --live) "
                              "[--size WxH] [--ui 1.5] [--t s] [--frames n --step s] [--gpu "
-                             "[--bench n]] [--check] --out <png>\n");
+                             "[--bench n]] [--check] [--light] --out <png>\n");
         return 2;
     }
     const Look* look = findLook(o.look);
@@ -187,6 +240,8 @@ int wmain(int argc, wchar_t** argv)
             std::fprintf(stderr, "rendering failed\n");
             return 1;
         }
+        if (o.light && i == n - 1 && !printLight(*renderer, p))
+            return 1;
         if (renderer->gpuMs() > 0)
             gpu.push_back(renderer->gpuMs());
         if (!o.bench &&
