@@ -162,7 +162,8 @@ void panel(Frame& f, const Drawable& d, V3 centre, V3 ux, V3 uy, const PanelInk&
     const V3         tl = centre - ux * (p.w / 2) - uy * (p.h / 2);
     const bool       leaving = s.life.goneMs != 0 || d.presence < .5f;
 
-    // A new line kicks the frame.
+    // A new line kicks the frame, and only that: a whole panel that lights up with
+    // each line flickers when lines come fast.
     const auto              i    = static_cast<std::size_t>(d.index);
     const std::vector<Row>* mine = d.kind == PanelKind::Terminal ? &s.rows
                                    : d.kind == PanelKind::Agent  ? &f.scene.agents[i].rows
@@ -176,14 +177,14 @@ void panel(Frame& f, const Drawable& d, V3 centre, V3 ux, V3 uy, const PanelInk&
     const float open = sat(d.presence * 1.25f), wide = out3(d.presence * 2.6f), shut = 1 - d.presence;
     const float hh = std::max(1.5f, p.h / 2 * open), hw = p.w / 2 * wide;
     const float ink_ = sat((d.presence - .55f) / .4f);
-    const float br   = ink.bright * ink_ * (1 + .35f * kick);
+    const float br   = ink.bright * ink_;
 
     g.busy = s.state == State::Working && !leaving;
     if (!leaving)
         g.claim(centre, ux, uy, p.w / 2, p.h / 2);
     g.rect(centre, ux, uy, hw, hh, std::min(ink.radius, hh), ink.border + 1.6f * shut + .8f * kick,
            ink.frame * ((.55f + 1.8f * shut * shut) * ink.bright * (1 + .55f * kick)),
-           ink.fill * (1 + kick), ink.occ * sat(d.presence * 3));
+           ink.fill, ink.occ * sat(d.presence * 3));
     if (shut > .02f)
         g.glow(centre, hw * 1.2f, ink.frame * (.5f * shut * ink.bright), 2.5f, .12f);
     if (ink_ <= 0) {
@@ -192,7 +193,7 @@ void panel(Frame& f, const Drawable& d, V3 centre, V3 ux, V3 uy, const PanelInk&
     }
     if (ink.header > 0)
         g.rect(tl + ux * (p.w / 2) + uy * 12.f, ux, uy, p.w / 2 - 1, 11, std::min(4.f, ink.radius),
-               0, ink.frame * br, ink.header * (1 + 2 * kick), 0);
+               0, ink.frame * br, ink.header, 0);
     if (ink.accent) {
         const Col k = ink.frame * (1.4f * br);
         g.line(tl + ux * 3.f + uy * 1.f, tl + ux * 44.f + uy * 1.f, 2.4f, 2.4f, k);
