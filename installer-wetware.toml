@@ -7,7 +7,7 @@
 
 [product]
 name        = "Wetware"
-version     = "1.0.0"
+version     = "1.0.1"
 publisher   = "Locke Werks"
 description = "A live wallpaper of your Claude Code sessions at work"
 copyright   = "Copyright (C) 2026 Locke Werks"
@@ -50,8 +50,8 @@ Source: https://github.com/Locke-Werks/ClaudeExplorer
 
 [[preflight]]
 type = "os_build"
-min  = 22000
-fail = "Wetware needs Windows 11 or newer."
+min  = 26100                          # 24H2 moved the desktop icons to where Wetware looks
+fail = "Wetware needs Windows 11 version 24H2 (build 26100) or newer."
 
 # There is no process_not_running here on purpose. Forge does not close anything
 # for it, it refuses to install, and it does so before any hook runs. Wetware

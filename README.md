@@ -17,8 +17,8 @@
 This repository ships two programs. **Claude Explorer** is the window described
 below: [download](https://github.com/Locke-Werks/ClaudeExplorer/releases/latest).
 **Wetware** is a live wallpaper of the same sessions, behind your desktop icons:
-[release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.0.0),
-[installer](https://github.com/Locke-Werks/ClaudeExplorer/releases/download/wetware-v1.0.0/Wetware-Setup.exe),
+[release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.0.1),
+[installer](https://github.com/Locke-Werks/ClaudeExplorer/releases/download/wetware-v1.0.1/Wetware-Setup.exe),
 [what it is](#wetware).
 
 [![Claude Explorer demo](https://img.youtube.com/vi/eFZSu8pUQnI/maxresdefault.jpg)](https://www.youtube.com/watch?v=eFZSu8pUQnI)
@@ -76,7 +76,7 @@ terminal output, messages. Press `Ctrl+Alt+W` before you share your screen. The
 wallpaper then stays hidden, also after a restart, until you show it again.
 
 Get it from the
-[Wetware 1.0.0 release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.0.0).
+[Wetware 1.0.1 release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.0.1).
 It is not marked as the latest release of this repository, because that is
 always Claude Explorer. The two install, update and uninstall separately, and
 each works with or without the other. Both can run at the same time.
@@ -104,6 +104,9 @@ changes the shortcut and starts Wetware with Windows.
 
 It stops drawing on a monitor whose desktop is covered by windows, and on all of
 them while the session is locked, the display is off or the machine sleeps.
+Messages delivered meanwhile are shown when you are back: up to eight from the
+last hour, oldest first, dimmer than new ones and marked `earlier` with the time
+of delivery.
 
 Wetware brings hooks of its own, registered by `wethook.exe` and tagged
 `"_wetware": true`, so it and Claude Explorer leave each other's entries alone.
@@ -331,8 +334,8 @@ any kind.
 
 Wetware: Windows 11 24H2 (build 26100) or newer, and a graphics card with
 Direct3D 11. It uses no Qt. Before 24H2 Windows keeps the desktop icons in a
-different window, where Wetware does not look for them. The installer checks only
-for build 22000, so on an older Windows 11 it installs but no wallpaper appears.
+different window, where Wetware does not look for them. The installer refuses an
+older build before it writes anything.
 
 Claude Explorer and ProjectMan can be installed together. They keep separate
 logs and tag their hook entries differently, so neither disturbs the other's
