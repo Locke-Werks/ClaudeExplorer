@@ -1,4 +1,5 @@
 #include "draw/core.h"
+#include "draw/motion.h"
 #include "looks/looks.h"
 
 #include <windows.h>
@@ -1379,7 +1380,7 @@ void messages(Frame& f, const Tunnel& u, const std::vector<Lane>& lanes)
                   hot * (1.2f * (1 - t) * (1 - t) * there));
             continue;
         }
-        const float h = ease(age / kFlyMs), tail = std::max(0.f, h - .42f);
+        const float h = flightTime(q.age).head, tail = std::max(0.f, h - .42f);
         stroke(g, c, 46, .5f * u.px, w * 2.4f, hot * there, 0, 1, tail, h);
         stroke(g, c, 30, .5f * u.px, w * 9, hot * (.10f * there), 0, 1, tail + (h - tail) * .4f, h);
         g.glow(c.at(h), w * 20, hot * (.55f * there), 3.5f);

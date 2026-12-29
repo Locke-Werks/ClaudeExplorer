@@ -1,4 +1,5 @@
 #include "draw/core.h"
+#include "draw/motion.h"
 #include "looks/looks.h"
 
 #include <windows.h>
@@ -1492,7 +1493,7 @@ void wake(Canvas& g, const Curve& c, std::int64_t ageMs, float there, float view
 {
     constexpr int kArms = 13, kParts = 6;
     const float   life = ageMs / 1000.f;
-    const float   head = ease(ageMs / static_cast<float>(kFlyMs));
+    const float   head = flightTime(ageMs).head;
     const float   gone = (1 - ease((life - 2.0f) / 1.4f)) * there;
     for (int k = 0; k < kArms; ++k) {
         const float behind = .018f + .026f * k + .008f * fract(life * 1.4f);

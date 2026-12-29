@@ -77,9 +77,10 @@ struct Constants {
     Col   lcol[kLights];
     F4    lat[kLights];
     F4    shaft[kShafts];
-    float user[16];
+    float user[Style::kUser];
 };
-static_assert(sizeof(Constants) == 16 * (12 + 3 * kShocks + 3 * kLights + kShafts + 4));
+static_assert(sizeof(Constants) ==
+              16 * (12 + 3 * kShocks + 3 * kLights + kShafts + Style::kUser / 4));
 
 // Has to match particles.hlsl.
 struct EmitterData {
@@ -125,7 +126,8 @@ struct Sized {
     bool                            reduced = false;
     std::uint64_t                   used    = 0;
     Target                          scene;
-    Target                          background, backgroundFull;   // made when wanted
+    // Made when wanted.
+    Target                          background, backgroundHalf, backgroundFull;
     std::array<Target, kBloomSteps> down, up;
     Target                          shafts;
 };
@@ -897,8 +899,10 @@ bool RendererD3D11::draw(const Picture& p, const Output& o, ID3D11RenderTargetVi
         return false;
 
     const int smaller    = reduced_ ? 2 : 1;
-    const int divisor    = (p.style.fullBackground ? 1 : 4) * smaller;
-    Target&   background = p.style.fullBackground ? s->backgroundFull : s->background;
+    const int divisor    = (p.style.fullBackground ? 1 : p.style.fineHaze ? 2 : 4) * smaller;
+    Target&   background = p.style.fullBackground ? s->backgroundFull
+                           : p.style.fineHaze     ? s->backgroundHalf
+                                                  : s->background;
     if (divisor > 1 && !background.rtv &&
         !makeTarget(background, p.width / divisor, p.height / divisor,
                     DXGI_FORMAT_R16G16B16A16_FLOAT))

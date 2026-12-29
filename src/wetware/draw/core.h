@@ -114,7 +114,7 @@ void stream(Frame& f, Col tool, Col text);
 struct Flight {
     int          index = 0;        // into Scene::messages
     int          from = 0, to = 0;
-    std::int64_t age = 0;          // ms since the delivery
+    std::int64_t age = 0;          // ms since it began to charge, see flightTime
     bool         flies = false;    // false when it was delivered before anyone looked
 };
 inline constexpr std::int64_t kWarmMs  = 60'000;
@@ -125,6 +125,7 @@ struct FlightInk {
     float width      = 3.4f;
     float clearStart = 150;   // no words closer to the sender than this
     Col   link;               // the faint trace that stays for an hour; black for none
+    float front = 16;         // how far the impact pushes what is around, in units
 };
 
 // Every message with its path: trace, streak, words, ring. The words never stand

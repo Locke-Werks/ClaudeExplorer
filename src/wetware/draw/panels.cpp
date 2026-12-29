@@ -1,4 +1,5 @@
 #include "draw/core.h"
+#include "draw/motion.h"
 #include "scene/text_maker.h"
 
 #include <algorithm>
@@ -22,6 +23,12 @@ struct Inside {
     float           w = 0;
     const PanelInk& ink;
     float           bright = 1;
+    std::int64_t    now    = 0;
+
+    float sinceRow(const Row& r) const
+    {
+        return r.atMs == 0 ? 1e6f : static_cast<float>(now - r.atMs) / 1000;
+    }
 
     V3 at(float x, float y) const { return tl + ux * x + uy * y; }
 
@@ -48,11 +55,34 @@ void rows(const Inside& in, const std::vector<Row>& all, int room, const PanelSi
 {
     const int n     = std::min(static_cast<int>(all.size()), room);
     const int first = static_cast<int>(all.size()) - n;
+
+    // Lines that came together are typed one after the other. Those before them
+    // slide up, unless there was room below.
+    std::vector<float> age(static_cast<std::size_t>(n));
+    float              since = 0;
     for (int i = 0; i < n; ++i) {
-        const Row&  r     = all[static_cast<std::size_t>(first + i)];
-        const float newer = .55f + .45f * (i + 1) / n;
-        in.text(Font::Mono, z.text, 10, 43 + i * z.line, inkOf(in.ink, r.tone) * newer, r.text,
-                in.w - 18);
+        const Row& r = all[static_cast<std::size_t>(first + i)];
+        const bool same = i > 0 && r.atMs != 0 && r.atMs == all[static_cast<std::size_t>(first + i - 1)].atMs;
+        since    = same ? std::min(since + .07f, .35f) : 0;
+        age[static_cast<std::size_t>(i)] = in.sinceRow(r) - since;
+    }
+    const float youngest = n > 0 ? in.sinceRow(all.back()) : 1e6f;
+    const float slide    = first > 0 ? 1 - out3(youngest / .16f) : 0;
+
+    for (int i = 0; i < n; ++i) {
+        const Row&  r = all[static_cast<std::size_t>(first + i)];
+        const float a = age[static_cast<std::size_t>(i)];
+        if (a < 0)
+            continue;
+        const float share = a / std::clamp(static_cast<float>(r.text.str().size()) / 260.f, .10f, .40f);
+        const float newer = (.55f + .45f * (i + 1) / n) * (1 + .5f * std::exp(-a * 3.2f));
+        const float y     = 43 + (i + slide) * z.line;
+        const float w     = in.g.text(Font::Mono, z.text, in.at(10, y), in.ux, in.uy,
+                                      inkOf(in.ink, r.tone) * (newer * in.bright), r.text, in.w - 18,
+                                      share);
+        if (share < 1)
+            in.g.rect(in.at(std::min(15 + w, in.w - 8), y - 5), in.ux, in.uy, 4, 7, 0, 0,
+                      in.ink.command * (1.2f * in.bright), 1, 0);
     }
 }
 
@@ -129,32 +159,49 @@ void panel(Frame& f, const Drawable& d, V3 centre, V3 ux, V3 uy, const PanelInk&
     const PanelSize& z  = f.look.size;
     const Session&   s  = f.scene.sessions[static_cast<std::size_t>(d.session)];
     Canvas&          g  = f.g;
-    const float      br = ink.bright * d.presence;
+    const V3         tl = centre - ux * (p.w / 2) - uy * (p.h / 2);
+    const bool       leaving = s.life.goneMs != 0 || d.presence < .5f;
 
-    // It opens from its title line, and its text comes with the space for it.
-    const float h  = z.head + (p.h - z.head) * ease(d.presence);
-    const V3    tl = centre - ux * (p.w / 2) - uy * (p.h / 2);
-    const V3    c  = tl + ux * (p.w / 2) + uy * (h / 2);
-    const bool  leaving = s.life.goneMs != 0 || d.presence < .5f;
+    // A new line kicks the frame.
+    const auto              i    = static_cast<std::size_t>(d.index);
+    const std::vector<Row>* mine = d.kind == PanelKind::Terminal ? &s.rows
+                                   : d.kind == PanelKind::Agent  ? &f.scene.agents[i].rows
+                                   : d.kind == PanelKind::Work   ? &f.scene.work[i].rows
+                                                                 : nullptr;
+    const std::int64_t last = !mine || mine->empty() ? 0 : mine->back().atMs;
+    const float kick = last == 0 ? 0 : hit(static_cast<float>(f.now - last) / 1000, .02f, 7);
+
+    // It opens from a bright line across its middle and shuts again, and its text
+    // comes when there is room for it.
+    const float open = sat(d.presence * 1.25f), wide = out3(d.presence * 2.6f), shut = 1 - d.presence;
+    const float hh = std::max(1.5f, p.h / 2 * open), hw = p.w / 2 * wide;
+    const float ink_ = sat((d.presence - .55f) / .4f);
+    const float br   = ink.bright * ink_ * (1 + .35f * kick);
 
     g.busy = s.state == State::Working && !leaving;
     if (!leaving)
         g.claim(centre, ux, uy, p.w / 2, p.h / 2);
-    g.rect(c, ux, uy, p.w / 2, h / 2, ink.radius, ink.border, ink.frame * (.55f * br), ink.fill,
-           ink.occ * d.presence);
+    g.rect(centre, ux, uy, hw, hh, std::min(ink.radius, hh), ink.border + 1.6f * shut + .8f * kick,
+           ink.frame * ((.55f + 1.8f * shut * shut) * ink.bright * (1 + .55f * kick)),
+           ink.fill * (1 + kick), ink.occ * sat(d.presence * 3));
+    if (shut > .02f)
+        g.glow(centre, hw * 1.2f, ink.frame * (.5f * shut * ink.bright), 2.5f, .12f);
+    if (ink_ <= 0) {
+        g.busy = false;
+        return;
+    }
     if (ink.header > 0)
         g.rect(tl + ux * (p.w / 2) + uy * 12.f, ux, uy, p.w / 2 - 1, 11, std::min(4.f, ink.radius),
-               0, ink.frame * br, ink.header, 0);
+               0, ink.frame * br, ink.header * (1 + 2 * kick), 0);
     if (ink.accent) {
         const Col k = ink.frame * (1.4f * br);
         g.line(tl + ux * 3.f + uy * 1.f, tl + ux * 44.f + uy * 1.f, 2.4f, 2.4f, k);
         g.line(tl + ux * 1.f + uy * 3.f, tl + ux * 1.f + uy * 26.f, 2.4f, 2.4f, k);
     }
 
-    const Inside in{g, tl, ux, uy, p.w, ink, br};
-    const int    room =
-        std::min(p.rows, static_cast<int>(std::max(0.f, (h - z.head) / z.line + .01f)));
-    const auto i = static_cast<std::size_t>(d.index);
+    const Inside in{g, tl, ux, uy, p.w, ink, br, f.now};
+    // While the layout glides, the panel is not yet as tall as its rows need.
+    const int room = std::min(p.rows, static_cast<int>(std::max(0.f, (p.h - z.head) / z.line + .01f)));
     switch (d.kind) {
     case PanelKind::Terminal:
         title(in, Text(), s.activity.empty() ? s.prompt : s.activity);
@@ -195,7 +242,8 @@ void stream(Frame& f, Col tool, Col text)
     const float       scale = g.scale();
     g.setScale(ui);
 
-    int k = 0;
+    int   k     = 0;
+    float slide = 0;
     for (std::size_t i = f.scene.calls.size(); i-- > 0 && k < kRows;) {
         const Call& c = f.scene.calls[i];
         if (c.atMs > f.now)
@@ -203,21 +251,22 @@ void stream(Frame& f, Col tool, Col text)
 
         // A new line pushes the others down and is bright for a moment. A call
         // from before anyone looked is simply there.
-        const std::int64_t age   = sinceSeen(f.scene, c.atMs, f.now);
-        static thread_local float slide = 0;
+        // The others make room first, so that two lines never share a place.
+        const float age = c.seenMs == 0 ? 1e6f : static_cast<float>(f.now - c.seenMs) / 1000;
         if (k == 0)
-            slide = 1 - ease(age / 220.f);
-        float light = std::pow(1 - k / static_cast<float>(kRows), 1.3f);
+            slide = 1 - out3(age / .12f);
+        float light = std::pow(1 - k / static_cast<float>(kRows), 1.3f) * (1 + .6f * std::exp(-age * 5));
         if (k == 0)
-            light *= 1.6f - .6f * ease(age / 900.f);
+            light *= sat((age - .05f) / .05f);
         // The last minute of its hour.
         light *= std::clamp((3'600'000 - (f.now - c.atMs)) / 60'000.f, 0.f, 1.f);
 
-        const V3 o = at + kY * ((k - slide) * kLine);
+        const V3 o = at + kY * (k == 0 ? 0 : (k - slide) * kLine);
         g.text(Font::Mono, kSize, o, kX, kY, text * (.55f * light), c.who, kWho);
         g.text(Font::Mono, kSize, o + kX * (kWho + kSize), kX, kY, tool * light, c.tool, kTool);
         const float x = kWho + kTool + 10 + kSize * 2;
-        g.text(Font::Mono, kSize, o + kX * x, kX, kY, text * light, c.text, maxW - x);
+        g.text(Font::Mono, kSize, o + kX * x, kX, kY, text * light, c.text, maxW - x,
+               age / .28f);
         ++k;
     }
 

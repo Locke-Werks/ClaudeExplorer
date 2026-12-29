@@ -76,9 +76,12 @@ Vary vsInst(uint first : FIRST, uint vid : SV_VertexID, uint iid : SV_InstanceID
             float2 span = max(float2(length(i.u), length(i.v)), 1e-3);
             c           = 0.5 + (c - 0.5) * (1 + 2 * more / span);
         }
-        // A letter moves as a whole, so that it stays readable.
+        // A letter moves as a whole, so that it stays readable, and one of a name not
+        // at all.
         float3 p = i.o + i.u * c.x + i.v * c.y;
-        p        = toView(p + shockPush(type == 0 ? i.o + (i.u + i.v) * 0.5 : p));
+        if (type != 0 || i.p1 < 0.5)
+            p += shockPush(type == 0 ? i.o + (i.u + i.v) * 0.5 : p);
+        p        = toView(p);
         z        = p.z + eye.z;
         depth    = dist + p.z;
         s        = onScreen(p);

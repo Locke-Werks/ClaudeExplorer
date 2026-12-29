@@ -64,8 +64,9 @@ inline constexpr std::int64_t kEnterMs = 350;
 inline constexpr std::int64_t kLeaveMs = 400;
 inline constexpr std::int64_t kExitMs  = 4000;
 
-// How long a message takes from the sender to the receiver on screen.
-inline constexpr std::int64_t kFlyMs = 2600;
+// A message gathers light at the sender, then flies, and has arrived after kFlyMs.
+inline constexpr std::int64_t kChargeMs = 600;
+inline constexpr std::int64_t kFlyMs    = 2100;
 
 struct Session {
     Key          key = 0;
@@ -141,6 +142,7 @@ struct Call {
     Text         who;            // the session's name
     Text         tool;           // short
     Text         text;
+    std::int64_t seenMs = 0;     // as for Message
 };
 
 // A confirmed delivery between two sessions that are both here. Kept an hour,
@@ -151,6 +153,7 @@ struct Message {
     int          from = -1;   // always valid, never equal to `to`
     int          to   = -1;
     Text         words;
+    std::int64_t seenMs = 0;   // when it came into the scene, 0 when unseen
 };
 
 struct Conflict {
@@ -160,7 +163,11 @@ struct Conflict {
 };
 
 // Something that happened, for motion. Each one stands for a record of a
-// session, and its time is the time of that record as far as it has one.
+// session, and `atMs` is the time of that record as far as it has one.
+//
+// `seenMs` is when the scene first had it, up to a few hundred milliseconds
+// later. Motion counts from there: an impact peaks within 60 ms, and counted from
+// the record it would be over before the first picture of it.
 enum class EventKind {
     SessionAppears,
     SessionEnds,
@@ -185,6 +192,7 @@ struct Event {
     int          agent   = -1;   // the subagent, when it is about one or came from one
     int          to      = -1;   // the receiver, from MessageLaunches on
     Key          subject = 0;    // the key of the session, agent, work or message
+    std::int64_t seenMs  = 0;    // may lie in the future, as for MessageLands
 };
 
 // Events stay in the scene this long, so that a look can let them ring out.

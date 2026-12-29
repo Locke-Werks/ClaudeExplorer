@@ -342,6 +342,7 @@ TEST(statesTurnOnce)
 
     w.r.board[0].column = gui::AgentColumn::Awaiting;
     w.r.board[0].awaits = "waiting on background work: 1 agent";
+    w.at(T0 + 9500);
     s = w.at(T0 + 10'000);
     CHECK(count(s, EventKind::SessionRests) == 1);
     CHECK(s.sessions[0].awaits.str() == "waiting on background work: 1 agent");
@@ -351,6 +352,39 @@ TEST(statesTurnOnce)
     s = w.at(T0 + 11'000);
     CHECK(count(s, EventKind::SessionRests) == 1);
     CHECK(s.sessions[0].before == State::Awaiting && s.sessions[0].awaits.empty());
+}
+
+TEST(quickTurnsAreNotShown)
+{
+    World w;
+    w.r.board = {card("a")};
+    w.at(T0);
+    const auto turn = [&](std::int64_t ms, gui::AgentColumn c) {
+        w.r.board[0].column = c;
+        return w.at(T0 + ms);
+    };
+    CHECK(turn(1000, gui::AgentColumn::Awaiting).sessions[0].state == State::Working);
+    CHECK(w.keeper.nextChange() == T0 + 1000 + SceneKeeper::kFlipMs);
+    CHECK(turn(1300, gui::AgentColumn::Working).sessions[0].state == State::Working);
+    CHECK(turn(1500, gui::AgentColumn::Awaiting).sessions[0].state == State::Working);
+    Scene s = turn(1850, gui::AgentColumn::Awaiting);
+    CHECK(s.sessions[0].state == State::Working && count(s, EventKind::SessionRests) == 0);
+    s = turn(1900, gui::AgentColumn::Awaiting);
+    CHECK(s.sessions[0].state == State::Awaiting && count(s, EventKind::SessionRests) == 1);
+    // Red comes at once.
+    CHECK(turn(1950, gui::AgentColumn::NeedsYou).sessions[0].state == State::NeedsYou);
+}
+
+TEST(motionCountsFromWhenItWasSeen)
+{
+    World w;
+    w.r.board = {card("a"), card("b")};
+    w.at(T0);
+    w.r.log = {call("a", "c1", T0 + 100)};
+    const Scene s = w.at(T0 + 400);
+    CHECK(first(s, EventKind::CallStarts)->atMs == T0 + 100);
+    CHECK(first(s, EventKind::CallStarts)->seenMs == T0 + 400);
+    CHECK(first(w.at(T0 + 900), EventKind::CallStarts)->seenMs == T0 + 400);
 }
 
 TEST(oldNoticeAfterBackgroundWorkIsNotRed)
@@ -488,7 +522,8 @@ TEST(callHasEventBoxAndLine)
     // Its result.
     w.r.results["c1"] = {lines({"one", "two"}), T0 + 1700};
     s = w.at(T0 + 2000);
-    CHECK(s.work[0].rows.size() == 2 && s.work[0].rows[0].atMs == T0 + 1700);
+    // Its rows count from when they came into the scene, like all rows.
+    CHECK(s.work[0].rows.size() == 2 && s.work[0].rows[0].atMs == T0 + 2000);
     CHECK(count(s, EventKind::ResultArrives) == 1 && first(s, EventKind::ResultArrives)->atMs == T0 + 1700);
     CHECK(count(w.at(T0 + 2500), EventKind::ResultArrives) == 1);
 

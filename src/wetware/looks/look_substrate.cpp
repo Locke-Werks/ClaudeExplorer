@@ -1,4 +1,5 @@
 #include "draw/core.h"
+#include "draw/motion.h"
 #include "looks/looks.h"
 
 #include <algorithm>
@@ -705,7 +706,7 @@ void buses(Frame& f, const std::vector<Flight>& all)
         if (e.there <= 0)
             continue;
         const Trace t    = traceOf(f, e, m.from, m.to);
-        const float head = m.flies ? ease(m.age / static_cast<float>(kFlyMs)) : 1;
+        const float head = m.flies ? flightTime(m.age).head : 1;
         for (int i = -2; i <= 2; ++i)
             run(f.g, t.shifted(i * 7.f), 0, head, 1.5f, 1.5f,
                 kAmber * ((i ? .16f : .40f) * b.light * e.there));
@@ -738,7 +739,7 @@ void messages(Frame& f, const std::vector<Flight>& all)
         if (e.there <= 0)
             continue;
         const Trace t    = traceOf(f, e, m.from, m.to);
-        const float head = m.flies ? ease(m.age / static_cast<float>(kFlyMs)) : 1;
+        const float head = m.flies ? flightTime(m.age).head : 1;
 
         // Warm where the light has been.
         const float left = 1 - m.age / static_cast<float>(kWarmMs);

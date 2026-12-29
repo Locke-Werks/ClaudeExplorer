@@ -1,4 +1,5 @@
 #include "draw/core.h"
+#include "draw/motion.h"
 #include "looks/looks.h"
 
 #include <algorithm>
@@ -1333,7 +1334,7 @@ std::vector<Road> roadsOf(const View& v, const std::vector<Home>& homes,
             r.fromA = q.from == r.a;
             // It is there just before the head of the message is.
             if (q.flies && q.age < kFlyMs)
-                r.built = std::min(1.f, ease(q.age / static_cast<float>(kFlyMs)) * 1.1f + .04f);
+                r.built = std::min(1.f, flightTime(q.age).head * 1.1f + .04f);
         }
         const float left = std::clamp((kLinkMs - q.age) / 60'000.f, 0.f, 1.f);
         const float warm = std::max(0.f, 1 - q.age / static_cast<float>(kWarmMs));
@@ -1388,7 +1389,7 @@ Comet cometOf(const View& v, const std::vector<Home>& homes, const Flight& q)
     Comet       c;
     // The road is the same in both directions.
     c.way   = q.from < q.to ? roadWay(v, a, b) : turned(roadWay(v, b, a));
-    c.head  = ease(q.age / static_cast<float>(kFlyMs));
+    c.head  = flightTime(q.age).head;
     c.tail  = std::max(0.f, c.head - .45f);
     c.there = std::min(a.there, b.there);
     return c;

@@ -110,6 +110,7 @@ struct Shock {
     float speed = 900;     // units per second
     float width = 120;     // of the front, in units
     float decay = 1.5f;    // per second
+    bool  call  = false;   // from a tool call: at most Canvas::kMostCallShocks of them
 };
 
 // An area that holds text, for the collision check.
@@ -139,7 +140,11 @@ struct Style {
     bool  fullBackground = false;   // draw the background shader at full size
     // For a look's own background shader, as `user` in the constants. Only
     // values that come from the scene or the clock.
-    float user[16] = {};
+    static constexpr int kUser = 512;
+    float                user[kUser] = {};
+    // Marches the haze or the background at half the picture's size instead of a
+    // quarter. Four times the work.
+    bool fineHaze = false;
 
     // Where the camera stands, in pixels, away from its rest at (0, 0, -dist).
     // Near things then move more than far ones. `roll` in radians.
@@ -219,13 +224,16 @@ public:
     std::vector<DrawnText> drawn;
     bool                   record = false;   // fills `drawn`
     bool                   busy   = false;   // what is drawn now belongs to a working session
+    bool                   still  = false;   // no front moves the text drawn now: for names
 
     // ------------------------------------------------------------- text
     float width(Font f, float size, const Text& t) const;
 
     // `o` is the start of the baseline. Cut with an ellipsis at `maxW`. Returns
-    // the width drawn.
-    float text(Font f, float size, V3 o, V3 ux, V3 uy, Col c, const Text& t, float maxW = 1e9f);
+    // the width drawn. `share` below 1 draws only that part of the letters, for
+    // text that is being typed.
+    float text(Font f, float size, V3 o, V3 ux, V3 uy, Col c, const Text& t, float maxW = 1e9f,
+               float share = 1);
 
     // Along a circle, clockwise from angle `a0` (0 is the top) to at most `a1`.
     // Returns the angle where it ended.
@@ -284,7 +292,8 @@ public:
     // One that has run out is left out. Of more than kMostShocks the strongest
     // stay.
     void shock(const Shock& s);
-    static constexpr int kMostShocks = 16;
+    static constexpr int kMostShocks     = 16;
+    static constexpr int kMostCallShocks = 5;
     std::vector<Shock>   shocks;   // scaled
 
     // Everything drawn since `from` also leaves a trail: see Style::trail.

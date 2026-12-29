@@ -172,7 +172,7 @@ void SceneKeeper::tell(EventKind kind, std::int64_t atMs, const std::string& ses
     if (!seen_ || atMs < quietMs_)
         return;
     EventEntry e;
-    e.e       = {kind, atMs, -1, -1, -1, subject};
+    e.e       = {kind, atMs, -1, -1, -1, subject, now_ + (kind == EventKind::MessageLands ? kFlyMs : 0)};
     e.session = sessionId;
     e.agent   = agent;
     e.to      = to;
@@ -271,7 +271,20 @@ State SceneKeeper::stateOf(SessionEntry& e, const gui::AgentCard& card, bool fre
             return State::Awaiting;
     }
     e.wakingMs = 0;
-    return stateFor(card.column);
+
+    const State state = stateFor(card.column);
+    const bool  flips = (state == State::Working && e.s.state == State::Awaiting)
+                       || (state == State::Awaiting && e.s.state == State::Working);
+    if (!flips || fresh || !seen_) {
+        e.flipMs = 0;
+        return state;
+    }
+    if (e.flipMs == 0)
+        e.flipMs = now_;
+    if (now_ - e.flipMs < kFlipMs)
+        return e.s.state;
+    e.flipMs = 0;
+    return state;
 }
 
 void SceneKeeper::takeSessions(const Reading& r)
@@ -536,6 +549,8 @@ void SceneKeeper::takeCalls(const Reading& r)
         c.c.who   = words(leafOf(e.cwd));
         c.c.tool  = words(shortTool(e.tool));
         c.c.text  = words(e.text.empty() ? e.detail : e.text);
+        if (seen_ && e.tsMs >= quietMs_)
+            c.c.seenMs = now_;
         if (e.tool == "SendMessage" && !e.toolUseId.empty() && seen_ && e.tsMs >= quietMs_)
             charging_[id] = {e.sessionId, e.agentId, e.tsMs, false};
 
@@ -605,7 +620,7 @@ void SceneKeeper::takeResults(const Reading& r)
             continue;
         e.returned               = true;
         const std::int64_t atMs = at->second.atMs > 0 ? std::min(at->second.atMs, now_) : now_;
-        e.w.rows = rowsFrom(at->second.rows, {}, seen_ && atMs >= quietMs_ ? atMs : 0);
+        e.w.rows = rowsFrom(at->second.rows, {}, seen_ && atMs >= quietMs_ ? now_ : 0);
         tell(EventKind::ResultArrives, atMs, e.session, e.w.key, e.agent);
     }
 }
@@ -654,6 +669,7 @@ void SceneKeeper::takeMessages(const Reading& r)
         e.m.key  = keyOf("message:" + m.id);
         e.m.atMs = std::min(m.atMs, now_);
         if (here(m.from) && here(m.to) && e.m.atMs >= quietMs_) {
+            e.m.seenMs = seenNow();
             const auto        charge = charging_.find(m.id);
             const std::string agent  = charge == charging_.end() ? std::string() : charge->second.agent;
             tell(EventKind::MessageLaunches, e.m.atMs, m.from, e.m.key, agent, m.to);
@@ -713,6 +729,8 @@ void SceneKeeper::findNextChange()
             at(e.missingMs + kMissingMs);
         else if (e.wakingMs != 0)
             at(e.wakingMs + gui::kWakeMs);
+        else if (e.flipMs != 0)
+            at(e.flipMs + kFlipMs);
     }
     for (const AgentEntry& e : agents_) {
         if (e.a.life.goneMs != 0)
@@ -883,10 +901,10 @@ public:
         all(w.key, w.kind, w.session, w.agent, w.tool, w.label, w.startedMs, w.rows, w.life);
     }
     void operator()(const TaskList& t) { all(t.key, t.session, t.done, t.items, t.life); }
-    void operator()(const Call& c) { all(c.atMs, c.session, c.agent, c.who, c.tool, c.text); }
-    void operator()(const Message& m) { all(m.key, m.atMs, m.from, m.to, m.words); }
+    void operator()(const Call& c) { all(c.atMs, c.session, c.agent, c.who, c.tool, c.text, c.seenMs); }
+    void operator()(const Message& m) { all(m.key, m.atMs, m.from, m.to, m.words, m.seenMs); }
     void operator()(const Conflict& c) { all(c.a, c.b, c.sameFile, c.name); }
-    void operator()(const Event& e) { all(e.kind, e.atMs, e.session, e.agent, e.to, e.subject); }
+    void operator()(const Event& e) { all(e.kind, e.atMs, e.session, e.agent, e.to, e.subject, e.seenMs); }
 
     template <class T>
     void operator()(const std::vector<T>& list)

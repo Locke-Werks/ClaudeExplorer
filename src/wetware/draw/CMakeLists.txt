@@ -5,6 +5,7 @@ wet_library(wet_draw
         check_claims.cpp
         flights.cpp
         layout.cpp
+        motion.cpp
         panels.cpp
         words.cpp
     LINK wet_scene

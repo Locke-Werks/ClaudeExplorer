@@ -79,6 +79,7 @@ void Canvas::begin(Glyphs& glyphs, float scale, float dist)
     scale_  = scale;
     dist_   = dist;
     busy    = false;
+    still   = false;
     inst.clear();
     lights.clear();
     claims.clear();
@@ -135,22 +136,26 @@ void Canvas::glyph(Font f, char32_t ch, float size, V3 o, V3 ux, V3 uy, Col c)
     i.v    = uy * ((g.y1 - g.y0) * size);
     corners(i, g.u0, g.v0, g.u1, g.v1);
     i.col = c;
+    i.p1  = still ? 1.f : 0.f;
     push(i);
 }
 
-float Canvas::text(Font f, float size, V3 o, V3 ux, V3 uy, Col c, const Text& t, float maxW)
+float Canvas::text(Font f, float size, V3 o, V3 ux, V3 uy, Col c, const Text& t, float maxW,
+                   float share)
 {
     const std::string& s = t.str();
-    if (s.empty() || maxW <= 0)
+    if (s.empty() || maxW <= 0 || share <= 0)
         return 0;
     note(s, size);
 
     const float ellipsis = glyphs_->advance(f, kEllipsis) * size;
     const bool  cut      = maxW < 1e8f && widthOf(f, size, s) > maxW;
+    const auto  end      = share < 1 ? static_cast<std::size_t>(share * static_cast<float>(s.size()))
+                                     : s.size();
 
     float w    = 0;
     bool  done = false;
-    for (std::size_t i = 0; i < s.size() && !done;) {
+    for (std::size_t i = 0; i < end && !done;) {
         const char32_t ch  = decode(s, i);
         const float    adv = glyphs_->advance(f, ch) * size;
         if (cut && w + adv > maxW - ellipsis) {
@@ -319,14 +324,19 @@ void Canvas::shock(const Shock& s)
     q.power *= scale_;
     q.speed *= scale_;
     q.width *= scale_;
-    if (shocks.size() < kMostShocks) {
+    const bool full = q.call && std::count_if(shocks.begin(), shocks.end(), [](const Shock& a) {
+                                    return a.call;
+                                }) >= kMostCallShocks;
+    if (!full && shocks.size() < kMostShocks) {
         shocks.push_back(q);
         return;
     }
-    const auto weakest = std::min_element(
-        shocks.begin(), shocks.end(),
-        [&](const Shock& a, const Shock& b) { return left(a) < left(b); });
-    if (left(*weakest) < left(q))
+    // One of a call only takes the place of another when all of theirs are used.
+    Shock* weakest = nullptr;
+    for (Shock& a : shocks)
+        if ((!full || a.call) && (!weakest || left(a) < left(*weakest)))
+            weakest = &a;
+    if (weakest && left(*weakest) < left(q))
         *weakest = q;
 }
 

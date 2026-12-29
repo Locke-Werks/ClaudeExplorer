@@ -69,6 +69,10 @@ public:
     // when the log does not say it is: its registry file is being rewritten.
     static constexpr std::int64_t kMissingMs = 1500;
 
+    // A session between working and waiting on its background work can turn several
+    // times a second. A turn that does not last that long is not shown.
+    static constexpr std::int64_t kFlipMs = 400;
+
     // At most that many tool boxes for each session, the newest.
     static constexpr std::size_t kToolBoxes = 16;
 
@@ -79,6 +83,7 @@ private:
         Session      s;
         std::int64_t missingMs = 0;   // since when, 0 when it is there
         std::int64_t wakingMs  = 0;   // see stateOf
+        std::int64_t flipMs    = 0;
     };
     struct AgentEntry {
         std::string session, id, parent;

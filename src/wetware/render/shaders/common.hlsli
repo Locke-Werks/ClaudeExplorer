@@ -23,7 +23,8 @@
 // runs from uv.xy at o to uv.zw at o+u+v. All lengths are already multiplied by the
 // canvas scale. `col` is linear light.
 //
-//   0 glyph   uv = box in the atlas. col.a = how much it hides of what is below
+//   0 glyph   uv = box in the atlas. col.a = how much it hides of what is below.
+//             p1 = 1 when no shock moves it
 //   1 rect    uv = distance from the centre, prm = half width, half height,
 //             radius, border. p0 = occ, p1 = fill. The quad and uv reach 2 pixels
 //             further out than the box, for smooth edges.
@@ -88,7 +89,7 @@ cbuffer Constants : register(b0)
     float4 lcol[48];
     float4 lat[48];   // the same lights in the scene: x, y, z, radius
     float4 shaft[4];  // the brightest lights: uv, radius in uv of the height, light
-    float4 user[4];   // Style::user
+    float4 user[128]; // Style::user
 };
 
 // Different for a target that is not of the picture's size.

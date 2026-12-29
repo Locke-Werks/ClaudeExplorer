@@ -396,7 +396,7 @@ void addEvent(Scene& scene, wet::EventKind kind, std::int64_t atMs, int session,
               int agent = -1, int to = -1)
 {
     if (atMs > scene.madeMs - wet::kEventMs)
-        scene.events.push_back({kind, atMs, session, agent, to, subject});
+        scene.events.push_back({kind, atMs, session, agent, to, subject, atMs});
 }
 
 // The stream has one line for each call that the sessions count, and a call that
@@ -454,6 +454,8 @@ void addCalls(Scene& scene)
     }
     std::stable_sort(scene.calls.begin(), scene.calls.end(),
                      [](const wet::Call& a, const wet::Call& b) { return a.atMs < b.atMs; });
+    for (wet::Call& c : scene.calls)
+        c.seenMs = c.atMs;
 }
 
 void addMessage(Scene& scene, int from, int to, std::int64_t age, const char* words)
@@ -461,6 +463,7 @@ void addMessage(Scene& scene, int from, int to, std::int64_t age, const char* wo
     wet::Message m;
     m.key   = wet::keyOf("made-up-message-" + std::to_string(age));
     m.atMs  = kSceneNow - age;
+    m.seenMs = m.atMs;
     m.from  = from;
     m.to    = to;
     m.words = text(words);
@@ -873,6 +876,7 @@ bool loadScene(const std::string& file, Scene& out, std::string& error)
     for (const Value& v : listOf(doc, "messages")) {
         wet::Message m;
         m.atMs  = timeOf(v, "ts");
+        m.seenMs = m.atMs;
         m.from  = indexIn(sessions, stringOf(v, "from"));
         m.to    = indexIn(sessions, stringOf(v, "to"));
         m.words = text(stringOf(v, "text"));
