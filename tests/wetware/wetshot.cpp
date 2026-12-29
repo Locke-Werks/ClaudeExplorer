@@ -9,7 +9,7 @@
 // repository.
 //
 // Software rendering, unless --gpu is given. --bench N then draws N frames and
-// prints the time on the card.
+// prints the time on the card. --flicker measures a series and writes no pictures.
 #include "scenes.h"
 
 #include "feed/feed.h"
@@ -17,11 +17,14 @@
 #include "stage/stage.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <numeric>
 #include <string>
 #include <thread>
 
@@ -42,7 +45,7 @@ struct Options {
     int          madeUp = -1, W = 2940, H = 1848, frames = 1, bench = 0;
     float        ui = 1;
     double       t = 0, step = 1.0 / 60;
-    bool         live = false, gpu = false, check = false, light = false;
+    bool         live = false, gpu = false, check = false, light = false, flicker = false;
     double       liveSeconds = 3;
 };
 
@@ -67,6 +70,7 @@ bool parse(int argc, wchar_t** argv, Options& o)
         else if (a == L"--gpu") o.gpu = true;
         else if (a == L"--check") o.check = true;
         else if (a == L"--light") o.light = true;
+        else if (a == L"--flicker") o.flicker = true;
         else if (a == L"--bench")o.bench = _wtoi(next().c_str());
         else if (a == L"--frames") o.frames = _wtoi(next().c_str());
         else if (a == L"--step") o.step = _wtof(next().c_str());
@@ -153,6 +157,110 @@ bool printLight(Renderer& r, const Picture& p)
     return true;
 }
 
+// How much a series of pictures flickers, on a grid of 32 x 20 cells. A flash is a cell
+// that gets brighter by a tenth of white after it was darker; a large one is that in 5%
+// of all cells within a tenth of a second.
+class Flicker {
+public:
+    Flicker(double step, int W, int H)
+        : tenth_(std::max<std::size_t>(1, static_cast<std::size_t>(std::lround(.1 / step)))),
+          second_(std::max<std::size_t>(1, static_cast<std::size_t>(std::lround(1 / step)))), W_(W), H_(H)
+    {
+        for (int i = 0; i < 256; ++i) {
+            const double v                     = i / 255.0;
+            linear_[static_cast<std::size_t>(i)] = v <= .04045 ? v / 12.92 : std::pow((v + .055) / 1.055, 2.4);
+        }
+    }
+
+    void add(const std::vector<std::uint8_t>& bgra)
+    {
+        Cells c{};
+        for (int j = 0; j < kRows; ++j)
+            for (int i = 0; i < kColumns; ++i) {
+                double sum = 0;
+                int    n   = 0;
+                for (int y = j * H_ / kRows; y < (j + 1) * H_ / kRows; y += 2)
+                    for (int x = i * W_ / kColumns; x < (i + 1) * W_ / kColumns; x += 2, ++n) {
+                        const std::uint8_t* p = &bgra[static_cast<std::size_t>(y * W_ + x) * 4];
+                        sum += .0722 * linear_[p[0]] + .7152 * linear_[p[1]] + .2126 * linear_[p[2]];
+                    }
+                c[static_cast<std::size_t>(j * kColumns + i)] = sum / n;
+            }
+        all_.push_back(c);
+    }
+
+    void print() const
+    {
+        constexpr double         kStep = .1;
+        double                   mean  = 0;
+        std::vector<std::size_t> large;
+        for (std::size_t f = 0; f < all_.size(); ++f) {
+            const std::size_t from  = f > tenth_ ? f - tenth_ : 0;
+            int               risen = 0;
+            for (std::size_t c = 0; c < kCells; ++c) {
+                double low = 1;
+                for (std::size_t k = from; k <= f; ++k)
+                    low = std::min(low, all_[k][c]);
+                risen += all_[f][c] - low >= kStep;
+            }
+            // One rise is one flash, however many frames it takes.
+            const bool now = risen * 20 >= static_cast<int>(kCells);
+            if (now && !rising_)
+                large.push_back(f);
+            rising_ = now;
+            for (std::size_t k = from; k < f; ++k)
+                mean = std::max(mean, std::fabs(meanOf(all_[f]) - meanOf(all_[k])));
+        }
+        int often = 0;
+        for (std::size_t c = 0; c < kCells; ++c) {
+            double                   low = all_[0][c], high = low;
+            bool                     up  = false;
+            std::vector<std::size_t> at;
+            for (std::size_t f = 1; f < all_.size(); ++f) {
+                const double v = all_[f][c];
+                if (up) {
+                    high = std::max(high, v);
+                    if (high - v >= kStep)
+                        up = false, low = v;
+                } else {
+                    low = std::min(low, v);
+                    if (v - low >= kStep)
+                        up = true, high = v, at.push_back(f);
+                }
+            }
+            often += most(at) > 3;
+        }
+        std::printf("flicker: %d large flashes in one second, %.2f%% of the picture above 3 per "
+                    "second, mean moves by %.3f in 0.1 s\n",
+                    most(large), 100.0 * often / kCells, mean);
+    }
+
+private:
+    static constexpr int         kColumns = 32, kRows = 20;
+    static constexpr std::size_t kCells = kColumns * kRows;
+    using Cells                         = std::array<double, kCells>;
+
+    static double meanOf(const Cells& c)
+    {
+        return std::accumulate(c.begin(), c.end(), 0.0) / static_cast<double>(kCells);
+    }
+    int most(const std::vector<std::size_t>& at) const
+    {
+        int best = 0;
+        for (std::size_t i = 0; i < at.size(); ++i)
+            best = std::max(best, static_cast<int>(std::count_if(at.begin(), at.end(), [&](std::size_t f) {
+                                return f >= at[i] && f < at[i] + second_;
+                            })));
+        return best;
+    }
+
+    std::size_t             tenth_, second_;
+    int                     W_, H_;
+    std::array<double, 256> linear_{};
+    std::vector<Cells>      all_;
+    mutable bool            rising_ = false;
+};
+
 std::wstring numbered(const std::wstring& file, int i)
 {
     wchar_t n[16];
@@ -169,7 +277,7 @@ int wmain(int argc, wchar_t** argv)
     if (!parse(argc, argv, o)) {
         std::fprintf(stderr, "wetshot --look <id> (--made-up <n> | --scene <file> | --live) "
                              "[--size WxH] [--ui 1.5] [--t s] [--frames n --step s] [--gpu "
-                             "[--bench n]] [--check] [--light] --out <png>\n");
+                             "[--bench n]] [--check] [--light] [--flicker] --out <png>\n");
         return 2;
     }
     const Look* look = findLook(o.look);
@@ -223,6 +331,7 @@ int wmain(int argc, wchar_t** argv)
     std::vector<std::uint8_t> pixels;
     std::vector<double>       gpu, cpu;
     const int                 n = std::max(o.bench, o.frames);
+    Flicker                   flicker(o.step, o.W, o.H);
     for (int i = 0; i < n; ++i) {
         const double       t     = o.t + i * o.step;
         const std::int64_t now   = scene->madeMs + static_cast<std::int64_t>(t * 1000);
@@ -244,7 +353,9 @@ int wmain(int argc, wchar_t** argv)
             return 1;
         if (renderer->gpuMs() > 0)
             gpu.push_back(renderer->gpuMs());
-        if (!o.bench &&
+        if (o.flicker)
+            flicker.add(pixels);
+        if (!o.bench && !o.flicker &&
             !writePng(o.frames > 1 ? numbered(o.out, i) : o.out, o.W, o.H, pixels)) {
             std::fprintf(stderr, "cannot write the picture\n");
             return 1;
@@ -260,6 +371,8 @@ int wmain(int argc, wchar_t** argv)
         std::printf(", %.3f ms on the card, %.0f MB", median(gpu),
                     renderer->videoMemory() / 1048576.0);
     std::printf("\n");
+    if (o.flicker)
+        flicker.print();
 
     if (o.check) {
         const CheckResult r = checkClaims(g, shown.style, static_cast<float>(o.W),
