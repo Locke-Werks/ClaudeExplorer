@@ -332,9 +332,11 @@ private slots:
                          + "}]}}");
         append(file, R"({"type":"user","message":{"content":)"
                          + quoted("<system-reminder>\nnot for people\n</system-reminder>") + "}}");
+        append(file, used("t1", "mcp__lamp_shop__count", R"({"after":7})"));
+        append(file, used("t2", "Lamps", "{}"));
         QCOMPARE(texts(transcriptTail(file, 9)),
                  (Lines{"<b>said</b> <summary>", "Monitor event: \"lamps\"",
-                        "Monitor event: \"lamps\"", "7 lit"}));
+                        "Monitor event: \"lamps\"", "7 lit", "> count", "> Lamps"}));
     }
 
     void aSessionsTranscriptIsInItsProject()

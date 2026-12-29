@@ -278,8 +278,15 @@ std::vector<OutputLine> parseWindow(const fs::path& file, std::int64_t window, s
                     body.remove_prefix(at + 1);
                 }
             } else if (kind == "tool_use") {
-                push("> " + claude::toolSummary(anyString(&block, "name"), block.find("input")),
-                     OutputLine::Tone::Command);
+                // Without anything to say about it, the call is its tool. An MCP tool is
+                // named after its server first.
+                const std::string name = anyString(&block, "name");
+                std::string       what = claude::toolSummary(name, block.find("input"));
+                if (what.empty()) {
+                    const std::size_t at = name.starts_with("mcp__") ? name.rfind("__") + 2 : 0;
+                    what                 = name.substr(at);
+                }
+                push("> " + what, OutputLine::Tone::Command);
             } else if (kind == "tool_result") {
                 push("  " + firstLine(resultText(block.find("content"), false)),
                      OutputLine::Tone::Quiet);
