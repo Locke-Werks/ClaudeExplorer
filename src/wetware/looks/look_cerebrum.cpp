@@ -26,6 +26,7 @@ namespace {
 constexpr Col kGold{1.0f, .58f, .14f};
 constexpr Col kAlarm{1.0f, .035f, .03f};
 constexpr Col kMint{.62f, 1.0f, .72f};
+constexpr Col kThread{.62f, 1.0f, .74f};
 constexpr Col kPhosphor{.05f, 1.0f, .30f};
 constexpr Col kProse{.55f, .80f, .60f};
 constexpr Col kQuiet{.20f, .36f, .24f};
@@ -36,12 +37,24 @@ constexpr float kTilt = .30f;    // of the two columns towards the brain
 constexpr float kCard = 58;      // height of a session's name above its terminal
 constexpr float kEdge = 66;      // from the columns to the edge of the picture, pixels
 constexpr float kFloor = 58;     // from the floor to the bottom of the picture, pixels
-constexpr float kSway  = 48;     // of the camera, pixels
 constexpr float kNear = 1.09f;   // the near side of the brain is this much larger
 constexpr float kLag  = .16f;    // seconds that a spark runs along a leader line
+constexpr float kBack = .34f;    // seconds that a result takes through the folds, and
+constexpr float kOut  = .22f;    // along the leader line
 
-constexpr std::size_t kMostRegions = 16, kMostRipples = 40;
-constexpr int kRegionAt = 8, kShareAt = 72, kDashAt = 76, kRippleAt = 80;   // as in the shader
+// The camera runs on a circle of this radius, in pixels, and the lens shifts against it:
+// the plane of the brain keeps its place, everything else slides by its depth.
+constexpr float kOrbit = 240, kRound = 25;
+// Panels are laid out on the plane of the brain and then pulled towards the eye by these
+// factors. They keep their place and size, but slide against the brain and each other.
+constexpr float kNearLeft = .820f, kNearRight = .805f;
+constexpr float kNearFirst = 1.250f, kNearMore = .030f;   // one over that of the other panels
+// What this moves things, in pixels: a column, its inner edge, the other panels at most,
+// and these against that inner edge.
+constexpr float kColumnSway = 59, kInnerSway = 44, kSway = 68, kSlide = 31;
+
+constexpr std::size_t kMostRegions = 16, kMostRipples = 32;
+constexpr int kRegionAt = 8, kShareAt = 72, kDashAt = 76, kRippleAt = 80, kStrengthAt = 120;   // as in the shader
 
 float sq(float x) { return x * x; }
 
@@ -71,6 +84,27 @@ float shape(V3 p)
     m.y += .20f * m.x;
     c = smin(c, ellipsoid(m, {.52f, .195f, .23f}), .022f);
     return std::min(c, ellipsoid(q - V3{.56f, .47f, .15f}, {.31f, .19f, .25f}));
+}
+
+// The folds of the cortex, as in the shader: they lie where this is zero.
+float fold(V3 p)
+{
+    static const auto waves = [] {
+        std::array<V3, 16> w;
+        for (int i = 0; i < 16; ++i) {
+            const auto  n = static_cast<float>(i);
+            const float z = 1 - 2 * (n + .5f) / 16, a = n * 2.39996f, r = std::sqrt(1 - z * z), g = n * .618f;
+            w[static_cast<std::size_t>(i)] =
+                V3{r * std::cos(a), r * std::sin(a), z} * (31 * (.88f + .24f * (g - std::floor(g))));
+        }
+        return w;
+    }();
+    p.z = std::fabs(p.z);
+    p   = {p.x + .035f * std::sin(p.y * 8 + 1), p.y + .035f * std::sin(p.z * 8 + 1), p.z + .035f * std::sin(p.x * 8 + 1)};
+    float s = 0;
+    for (std::size_t i = 0; i < waves.size(); ++i)
+        s += std::cos(p.x * waves[i].x + p.y * waves[i].y + p.z * waves[i].z + static_cast<float>(i * i) * 1.7f);
+    return s * .3536f;
 }
 
 // A place on the surface, and which way it faces.
@@ -258,6 +292,13 @@ std::vector<Seed> seeds(const std::vector<std::size_t>& calls)
 
 enum { kX0, kY0, kR0, kBrain, kBrainY, kSide };
 
+float nearOf(const Place& p)
+{
+    if (p.v[kSide] != 0)
+        return p.v[kSide] > 0 ? kNearLeft : kNearRight;
+    return 1 / (kNearFirst + kNearMore * h01(p.key));
+}
+
 struct Card {
     float side = 1;   // 1 left, -1 right
     float top = 0, x = 0, z = 0, terminal = 0;
@@ -336,15 +377,19 @@ bool layout(LayoutTask& task, Layout& out)
     out.scale = task.previous ? task.previous->scale : task.fitScale(area, .8f, 1.12f);
 
     const float K = out.scale, W = task.W / K, H = task.H / K, w = task.size.terminalW;
-    const float edge = kEdge * view / K, bottom = H / 2 - (kSway + 14) * view / K;
-    const float topLeft  = -H / 2 + (task.streamH() + 10 * task.ui + kSway * view) / K;
+    const float edge = kEdge * view / K, bottom = H / 2 - (kColumnSway + 8) * view / K;
+    const float topLeft  = -H / 2 + (task.streamH() + 10 * task.ui + kColumnSway * view) / K;
     // Beside the stream, when the column is narrow enough for that.
     const float inner    = W / 2 - edge - w * std::cos(kTilt);
     // The inner edge lies further back, so it is seen nearer to the middle, and the
     // camera sways.
-    const float dist     = kDist * view / K, sway = kSway * view / K;
-    const float seen     = inner * dist / (dist + w * std::sin(kTilt)) - sway;
-    const float topRight = seen > W / 4 + 20 * view / K ? -H / 2 + (kSway + 14) * view / K : topLeft;
+    const float dist     = kDist * view / K, slide = kSlide * view / K;
+    const float rest     = inner * dist / (dist + w * std::sin(kTilt)), seen = rest - slide;
+    const float topRight = rest - kInnerSway * view / K > W / 4 + 20 * view / K
+                               ? -H / 2 + (kColumnSway + 8) * view / K
+                               : topLeft;
+    // The other panels are nearer to the eye and move more.
+    const float edgeIn = edge + 8 * view / K, more = (kSway - kColumnSway) * view / K;
 
     const auto session = [&](std::size_t i) -> const Session& {
         return task.scene.sessions[static_cast<std::size_t>(task.sessions[i])];
@@ -399,7 +444,7 @@ bool layout(LayoutTask& task, Layout& out)
         const float back  = dist / (dist + w * std::sin(kTilt)), end = c.top + kCard + c.terminal;
         const float y0    = std::min(c.top, c.top * back), y1 = std::max(end, end * back);
         taken.push_back({(c.x < 0 ? -1.f : 1.f) * (outer + seen) / 2, (y0 + y1) / 2,
-                         (outer - seen) / 2, (y1 - y0) / 2});
+                         (outer - seen) / 2, (y1 - y0) / 2 + .5f * slide});
     }
 
     // The other panels around the brain, each as near to its region as it gets. What
@@ -438,9 +483,9 @@ bool layout(LayoutTask& task, Layout& out)
                 continue;
             const Seed& a  = r[at(q.session)];
             const float ax = a.x * V, ay = cy + a.y * V, hw = q.w / 2, hh = q.h / 2;
-            const float x1 = W / 2 - edge - hw;
+            const float x1 = W / 2 - edgeIn - hw;
             float       best = 1e30f;
-            for (float y = topLeft + hh; y <= bottom - hh; y += kStepY)
+            for (float y = topLeft + more + hh; y <= bottom - more - hh; y += kStepY)
                 for (float x = -x1; x <= x1; x += kStepX) {
                     // The projector stays free.
                     if (std::fabs(x) < hw + 190 * unit / K && y + hh > H / 2 - 190 * unit / K)
@@ -537,6 +582,8 @@ struct Mood {
     float bornRoom = 1, goneRoom = 1, needsRoom = 1, wakeRoom = 1, compactRoom = 1;
 };
 
+constexpr float kSecondSwell = .85f;   // seconds after the first, when a session starts to wait
+
 float ageOr(const Beat* b, float other) { return b ? b->age : other; }
 float roomOr(const Beat* b) { return b ? b->room : 1.f; }
 
@@ -569,8 +616,8 @@ Mood moodOf(const Frame& f, int i, const std::vector<Beat>& all)
         m.wakeRoom = roomOr(wakes);
     }
     if (m.needs >= 0 && m.wake < 3) {
-        if (m.needs < .38f)
-            m.stutter = .35f + .45f * std::fabs(ringing(m.needs, 1.3f, 1));   // it stops short
+        if (m.needs < 1)   // it stops short
+            m.stutter = 1 - .55f * ease(m.needs / .30f) * (1 - ease((m.needs - .45f) / .55f));
         m.red = sat((m.needs - .30f) / .85f);
         if (m.red >= 1)
             m.red = 1.2f;
@@ -581,12 +628,17 @@ Mood moodOf(const Frame& f, int i, const std::vector<Beat>& all)
         m.needs = -1;
     }
     if (m.needs >= 1.2f) {
+        // Two heavy swells, then a soft one again and again, each from the border inward.
         const float a = m.needs - 1.2f;
-        m.beat        = (hit(a, .03f, 3.2f) * 1.5f + hit(a - .62f, .03f, 3.2f) * 1.2f) * m.needsRoom;
+        m.beat        = (hit(a, .06f, 2.8f) * 1.2f + hit(a - kSecondSwell, .08f, 2.8f) * .9f) * m.needsRoom;
+        float swell   = a < kSecondSwell ? a / kSecondSwell : (a - kSecondSwell) / .85f;
         if (a > 1.7f) {
             const auto slow = static_cast<float>(std::fmod(m.needs > 1e5f ? f.t : a - 1.7, 2.6));
-            m.beat += .55f * hit(slow, .10f, 1.9f);
+            m.beat += .45f * hit(slow, .25f, 1.7f);
+            swell = slow / 2.1f;
         }
+        if (m.wake < 0)
+            m.red = 1.2f + .99f * sat(swell);
         if (m.wake >= 0)
             m.beat *= 1 - sat(m.wake / .2f);
     }
@@ -601,7 +653,7 @@ Mood moodOf(const Frame& f, int i, const std::vector<Beat>& all)
         m.drawn = 1.1f * ease((a - 1.10f) / .55f);
         m.lead  = out3((a - 1.62f) / .38f);
         m.card  = sat((a - 1.95f) / .5f);
-        m.flash += 1.5f * hit(a - 1.62f, .04f, 2.4f) * b->room;
+        m.flash += 1.5f * hit(a - 1.62f, .06f, 2.2f) * b->room;
     }
     if (s.life.goneMs) {
         const Beat* b = newest(all, EventKind::SessionEnds, i);
@@ -612,11 +664,12 @@ Mood moodOf(const Frame& f, int i, const std::vector<Beat>& all)
         m.front = a < .25f ? 3 : 1.75f * (1 - std::pow(sat((a - .25f) / 1.35f), .75f)) - (a > 1.6f ? 1 : 0);
         m.head    = a > .2f && a < 1.65f ? 2 * m.goneRoom : 0;
         m.crumble = sat((a - .55f) / 1.5f) * 1.02f;
+        m.flash += .4f * hit(a, .05f, 5) * m.goneRoom;
     }
     if (const Beat* b = newest(all, EventKind::SessionCompacts, i); b && b->age < 6) {
         m.compact     = b->age;
         m.compactRoom = b->room;
-        m.flash += hit(b->age - .75f, .04f, 4) * b->room;
+        m.flash += .7f * hit(b->age - .75f, .06f, 4) * b->room;
         m.charge = 1.1f * ease(b->age / .6f) * (1 - ease((b->age - 1.45f) / .35f)) * b->room;
     }
     return m;
@@ -680,6 +733,7 @@ private:
     void  compaction(const Region& r);
     void  beam(const Region& r);
     void  words(const Flight& q);
+    void  breakOut(const Flight& q);
     void  cards();
     void  panels();
     void  motes();
@@ -694,6 +748,12 @@ private:
         v = {v.x, v.y * cp_ + v.z * sp_, v.z * cp_ - v.y * sp_};
         return {v.x * cy_ - v.z * sy_, v.y, v.x * sy_ + v.z * cy_};
     }
+    // Nearer to the eye, at the same place of the picture.
+    V3 pulled(V3 p, float f) const
+    {
+        const float dist = f_.style.dist / f_.layout.scale;
+        return {p.x * f, p.y * f, (dist + p.z) * f - dist};
+    }
     V3    at(V3 p) const { return c_ + turned(p) * S_; }
     float seen(V3 n) const { return ease((.10f - turned(n).z) / .35f); }
 
@@ -702,7 +762,9 @@ private:
     V3      rim(const Region& r, float turn) const;
     Curve   path(const Flight& q);
     Curve   threadOf(const Drawable& d);
-    void    ripple(V3 p, const Region& r, int kind, float age);
+    Spot    rootOf(const Region& r, const Place& panel) const;
+    void    ripple(V3 p, const Region& r, int kind, float age, float strength);
+    void    wayBack(const Region& r, const Spot& from, float age, float light);
     void    spark(V3 p, float r, Col c);
     void    run(const Lead& l, float u0, float u1, float w, Col c, float k0, float k1);
     void    pulse(const Lead& l, float u, Col c, float k, bool back);
@@ -733,8 +795,9 @@ private:
     V3    c_;                 // middle of the brain, units
     float S_ = 1, unit_ = 1, floor_ = 0, u_ = 1;   // u_: units for a pixel of the usual picture
     float cy_ = 1, sy_ = 0, cp_ = 1, sp_ = 0, yaw_ = 0, pitch_ = 0;
-    float glow_ = 1, slow_ = 0, hush_ = 0, tear_ = 0, tearSeed_ = 0;
+    float glow_ = 1, slow_ = 0, tear_ = 0, tearSeed_ = 0;
     std::size_t ripples_ = 0;
+    std::array<float, 2> strength_{};   // of the landings
     std::array<std::array<float, 4>, 2> bolts_{}, waves_{{{0, 0, 0, -1}, {0, 0, 0, -1}}};
 };
 
@@ -769,22 +832,22 @@ V3 Picture::rim(const Region& r, float turn) const
     return at(p);
 }
 
-void Picture::ripple(V3 p, const Region& r, int kind, float age)
+void Picture::ripple(V3 p, const Region& r, int kind, float age, float strength)
 {
     if (ripples_ == kMostRipples || r.slot >= kMostRegions)
         return;
     float* u = f_.style.user + 4 * (static_cast<std::size_t>(kRippleAt) + ripples_++);
     u[0]     = p.x;
     u[1]     = p.y;
-    u[2]     = static_cast<float>(r.slot) + 32.f * static_cast<float>(kind);
+    u[2]     = static_cast<float>(r.slot) + 32.f * static_cast<float>(kind) + .9f * sat(strength);
     u[3]     = age;
 }
 
 // A small light with a halo: what travels.
 void Picture::spark(V3 p, float r, Col c)
 {
-    g_.glow(p, r * 5, c * .28f, 2.7f);
-    g_.glow(p, r, c * 1.9f, 1.5f);
+    g_.glow(p, r * 3.4f, c * .5f, 2.6f);
+    g_.glow(p, r, c * 2.2f, 1.6f);
 }
 
 void Picture::camera()
@@ -798,17 +861,17 @@ void Picture::camera()
     st.dist           = kDist * view;
     st.fogLen         = 7000 * view;
     st.blur           = .0003f / view;
-    st.focus          = -260 * view;
+    st.focus          = -400 * view;
     st.dof            = .0062f;
     st.dofMost        = 30 * view;
     st.aberration     = .0022f;
     st.vignette       = .50f;
     st.fullBackground = true;
     st.scan           = .05f;
-    // Once around a circle in 25 s, always equally fast, so that the picture never stands
-    // still. Without turning, or the panels at the edges would need much more room.
-    st.camX  = kSway * view * wave(25);
-    st.camY  = kSway * view * wave(25, kPi / 2);
+    // Always equally fast, so that the picture never stands still. Without turning, or the
+    // panels at the edges would need much more room.
+    st.camX = st.ox = kOrbit * view * wave(kRound, kPi / 2);
+    st.camY = st.oy = kOrbit * view * wave(kRound);
     st.shafts      = .42f;
     st.shaftLength = .62f;
 
@@ -832,8 +895,8 @@ void Picture::camera()
     floor_ = (f_.layout.H / 2 - kFloor * unit_) / K;
 
     // The brain turns about 30 degrees each way, in two swings, and nods a quarter behind.
-    yaw_   = .06f + .40f * wave(41) + .14f * wave(15.7);
-    pitch_ = -.09f + .07f * wave(41, kPi / 2) + .03f * wave(15.7, kPi / 2);
+    yaw_   = .06f + .45f * wave(41) + .09f * wave(15.7, 1);
+    pitch_ = -.09f + .10f * wave(41, kPi / 2);
     cy_ = std::cos(yaw_), sy_ = std::sin(yaw_), cp_ = std::cos(pitch_), sp_ = std::sin(pitch_);
 }
 
@@ -862,7 +925,8 @@ void Picture::moods()
         const float u = h01(s.key + 9);
         constexpr Col a{.42f, 1.0f, .10f}, b{.04f, 1.0f, .26f}, c{.30f, 1.0f, .48f};
         r.own = u < .5f ? mix(a, b, u * 2) : mix(b, c, u * 2 - 1);
-        r.now = mix(r.own, kAlarm, r.m.tint);
+        // Through dark, never through amber.
+        r.now = r.m.tint > .5f ? kAlarm * (.2f + .8f * (2 * r.m.tint - 1)) : r.own * (1 - 1.6f * r.m.tint);
     }
 }
 
@@ -894,21 +958,23 @@ void Picture::messages()
 
         if (t.launch < .12f)
             from.m.charge = std::max(from.m.charge, room * (t.launch < 0 ? .15f + .95f * t.charge : 1 - t.launch / .12f));
-        from.m.flash += .7f * hit(t.launch, .03f, 5) * room;
-        // The rest of the brain holds its breath while a thought crosses.
+        from.m.flash += .55f * hit(t.launch, .05f, 5) * room;
+        // The place where it will land holds its breath.
         const float a = static_cast<float>(q.age) / 1000;
-        hush_ = std::max(hush_, sat((a - .35f) / .45f) * (1 - sat((t.landed - .02f) / .3f)));
+        to.m.energy *= 1 - .55f * room * ease((a - 1.45f) / .55f) * (1 - sat(t.landed / .25f));
 
-        if (t.launch > 0 && t.landed < .15f && bolt < bolts_.size()) {
+        if (t.launch > 0 && t.landed < .18f && bolt < bolts_.size()) {
             const V3 p = turnedBack((path(q).at(t.head) - c_) * (1 / S_));
-            bolts_[bolt++] = {p.x, p.y, p.z, 1.6f * room * sat(t.launch * 4) * (1 - sat(t.landed / .15f))};
+            bolts_[bolt++] = {p.x, p.y, p.z, (.6f + .8f * room) * ease(t.launch * 1.73f) * (1 - sat(t.landed / .18f))};
         }
         if (t.landed < 0)
             continue;
-        if (wave < waves_.size() && room > .3f)
-            waves_[wave++] = {to.home.p.x, to.home.p.y, to.home.p.z, t.landed};
+        if (wave < waves_.size()) {
+            strength_[wave] = room;
+            waves_[wave++]  = {to.home.p.x, to.home.p.y, to.home.p.z, t.landed};
+        }
         if (to.m.gone < 0)
-            to.m.flash += .6f * hit(t.landed, .03f, 5) * room;
+            to.m.flash += 1.3f * hit(t.landed, .05f, 3.4f) * room;
         to.struck += hit(t.landed - .22f, .03f, 4) * room;
         if (tears && t.landed < .085f) {
             tear_     = 1 - .4f * t.landed / .085f;
@@ -934,24 +1000,30 @@ void Picture::calls()
         const Spot spot = made ? inRegion(r, r.s->key ^ (static_cast<std::uint64_t>(made) * 2654435761u)) : r.home;
         if (b->kind == EventKind::ResultArrives) {
             if (b->age < .7f)
-                ripple(spot.p, r, 1, b->age);
-            if (b->age < .7f)
                 hits_.push_back({&*b, spot, static_cast<std::size_t>(b->session)});
             continue;
         }
         if (b->age < kLag + 1.9f)
             hits_.push_back({&*b, spot, static_cast<std::size_t>(b->session)});
         if (b->age >= kLag && b->age < kLag + 1.9f)
-            ripple(spot.p, r, b->agent < 0 ? 0 : 3, b->age - kLag);
+            ripple(spot.p, r, b->agent < 0 ? 0 : 3, b->age - kLag, b->room);
         if (b->agent < 0) {
             r.gold = std::max(r.gold, hit(b->age, .02f, 9) * b->room);
             if (b->flash == 1)
                 r.whip += ringing(b->age - .02f, 9, 9) * b->room;
         }
     }
-    for (const Beat& b : beats_)
-        if (b.kind == EventKind::AgentFinishes && b.age > .95f && b.age < 3.5f && regionOf(b.session).s)
-            ripple(inRegion(regionOf(b.session), b.subject).p, regionOf(b.session), 2, b.age - .95f);
+    // A subagent leaves the folds at the root of its thread, and sinks in there again.
+    for (const Beat& b : beats_) {
+        const bool born = b.kind == EventKind::AgentBorn && b.age < .42f;
+        const bool ends = b.kind == EventKind::AgentFinishes && b.age > .95f && b.age < 3.5f;
+        if ((!born && !ends) || !regionOf(b.session).s)
+            continue;
+        const Region& r = regionOf(b.session);
+        const Place*  p = f_.layout.panel(b.subject);
+        const Spot    s = p ? rootOf(r, *p) : inRegion(r, b.subject);
+        ripple(s.p, r, born ? 4 : 2, born ? b.age : b.age - .95f, b.room);
+    }
 }
 
 void Picture::constants()
@@ -964,7 +1036,8 @@ void Picture::constants()
     };
     put(0, c_.x * K, c_.y * K, c_.z * K, S_ * K);
     put(1, yaw_, pitch_, tear_, tearSeed_);
-    put(2, floor_ * K, glow_ * (1 - .40f * hush_), static_cast<float>(seeds_.size()), static_cast<float>(ripples_));
+    put(kStrengthAt, strength_[0], strength_[1], 0, 0);
+    put(2, floor_ * K, glow_, static_cast<float>(seeds_.size()), static_cast<float>(ripples_));
     const auto u = static_cast<float>(std::fmod(f_.t / 9.5, 1.0));
     put(3, -1.05f + 2.1f * u, .75f * ease(u * 8) * ease((1 - u) * 8), f_.layout.W / kWide, .9f + .25f * slow_);
     for (int i = 0; i < 2; ++i) {
@@ -986,7 +1059,7 @@ void Picture::constants()
         user[static_cast<std::size_t>(4 * kShareAt) + r.slot] = r.share;
         user[static_cast<std::size_t>(4 * kDashAt) + r.slot]  = m.dashed;
     }
-    f_.style.aberration += .010f * tear_;
+    f_.style.aberration += .012f * tear_;
 }
 
 // Light for haze, dust and shafts, and the dust itself.
@@ -997,11 +1070,11 @@ void Picture::air()
         if (r.s && r.m.front > 0)
             work += r.m.energy;
     light({c_.x, floor_ - S_ * .30f, 0}, 330 * u_, kPhosphor * (.085f * glow_));
-    light(c_, S_ * .95f, kPhosphor * (.020f * (1 + .10f * work)));
+    light(c_, S_ * .95f, kPhosphor * (.020f * (1 + .05f * work)));
     for (const Region& r : r_)
         if (r.s && r.m.front > .3f && g_.lights.size() < 10)
             light(r.anchor - V3{0, 0, 90 * u_}, 300 * u_,
-                  mix(r.now, kMint, .1f) * (.030f * r.m.energy * r.m.stutter + .035f * r.m.flash + .08f * r.m.beat));
+                  mix(r.now, kMint, .1f) * (.030f * r.m.energy * r.m.stutter + .018f * r.m.flash + .05f * r.m.beat));
 
     Emitter e;
     e.at      = V3{0, 0, 900} * u_;
@@ -1025,9 +1098,9 @@ void Picture::air()
     e.spreadY  = kY * (S_ * .52f);
     e.depth    = S_ * .5f;
     e.count    = 1700;
-    e.life     = 9;
-    e.velocity = kY * (40 * u_);
-    e.wander   = 26 * u_;
+    e.life     = 5;
+    e.velocity = kY * (95 * u_);
+    e.wander   = 18 * u_;
     e.size     = 1.9f * u_;
     e.sizeEnd  = 1.5f * u_;
     e.color = e.colorEnd = Col{.6f, 1, .7f} * 1.6f;
@@ -1044,6 +1117,9 @@ void Picture::points()
         if (!r.s || r.m.front <= 0)
             continue;
         const Mood& m = r.m;
+        // Hundreds of points of pale light over green folds add up to grey. The more there
+        // are, the more they take the color of the region and leave the folds alone.
+        const float crowd = std::min(1.f, 160.f / static_cast<float>(std::max<std::size_t>(r.s->calls.size(), 1)));
         const float R = seeds_[r.slot].R, few = std::min(1.f, 7.f / static_cast<float>(std::max<std::size_t>(r.s->calls.size(), 1)));
         for (const std::int64_t h : r.s->calls) {
             const std::int64_t age = f_.now - h;
@@ -1078,9 +1154,10 @@ void Picture::points()
             const float seenAge = static_cast<float>(std::min<std::int64_t>(sinceSeen(s_, h, f_.now), 100'000)) / 1000;
             const float there   = sat((seenAge - kLag) / .05f);
             const V3    p = at(b + s.n * .006f);
-            const Col   c = mix(mix(mix(r.own, kMint, .55f), kGold, std::max(young * .7f, fresh)),
-                                Col{1, .50f, .40f}, m.tint);
-            const float light = (.25f + .7f * sq(1 - a) + .8f * young) * dim * vis * r.share * .8f * there;
+            const Col   c = mix(mix(mix(r.own, kMint, .55f * crowd), kGold, std::max(young * .7f, fresh)),
+                                Col{1, .15f + .35f * crowd, .10f + .30f * crowd}, m.tint);
+            const float light = ((.25f + .7f * sq(1 - a)) * (.18f + .82f * crowd) + .8f * young) * dim * vis *
+                                r.share * .8f * there;
             g_.glow(p, (5.5f + 4 * young) * u_, c * light, 1.6f);
             if (young > .15f)
                 g_.glow(p, 20 * u_, c * (.16f * r.share * young * dim * vis * there), 2.5f);
@@ -1108,10 +1185,10 @@ void Picture::pulse(const Lead& l, float u, Col c, float k, bool back)
     constexpr float kTail = .30f;
     const float     h     = back ? 1 - u : u;
     if (back)
-        run(l, h, std::min(1.f, h + kTail), 5 * u_, c * k, 1, 0);
+        run(l, h, std::min(1.f, h + kTail), 6 * u_, c * k, 1, 0);
     else
-        run(l, std::max(0.f, h - kTail), h, 5 * u_, c * k, 0, 1);
-    spark(l.at(h), 9 * u_, c * k);
+        run(l, std::max(0.f, h - kTail), h, 6 * u_, c * k, 0, 1);
+    spark(l.at(h), 7 * u_, c * k);
 }
 
 void Picture::leads()
@@ -1122,7 +1199,7 @@ void Picture::leads()
         const Mood& m    = r.m;
         const Place& p   = *r.place;
         const float tilt = kTilt * p.v[kSide], in = p.v[kSide] * p.w / 2;
-        const V3    b    = V3{p.x, p.y, p.z} + V3{std::cos(tilt), 0, std::sin(tilt)} * in;
+        const V3    b    = pulled(V3{p.x, p.y, p.z} + V3{std::cos(tilt), 0, std::sin(tilt)} * in, nearOf(p));
         const V3    a    = r.anchor;
         const float dx = a.x - b.x, dy = std::fabs(a.y - b.y) * .75f;
         const V3    e{b.x + (dx > 0 ? 1.f : -1.f) * std::max(std::fabs(dx) - dy, std::fabs(dx) * .2f),
@@ -1130,12 +1207,14 @@ void Picture::leads()
         r.lead = {a, e, b, len(e - a), len(b - e)};
         if (m.lead <= 0)
             continue;
-        const float k = (.26f + .34f * m.energy) * m.stutter + .4f * m.flash;
+        const float k = (.26f + .34f * m.energy) * m.stutter + .22f * m.flash;
         run(r.lead, 0, m.lead, (1.8f + 1.4f * m.tint) * u_, r.now, k, k);
         if (m.lead < 1)
-            spark(r.lead.at(m.lead), 12 * u_, kMint * (m.gone >= 0 ? m.goneRoom : m.bornRoom));
+            spark(r.lead.at(m.lead), 9 * u_, kMint * (m.gone >= 0 ? m.goneRoom : m.bornRoom));
         else
             g_.glow(b, 10 * u_, r.now * k, 1.5f);
+        if (m.born < 4)
+            g_.glow(b, 22 * u_, kMint * (.7f * m.bornRoom * hit(m.born - 1.95f, .03f, 9)), 2);
         if (m.wake >= 0 && m.wake < .8f)
             pulse(r.lead, m.wake / .5f, kMint, 1.4f * m.wakeRoom, false);
         if (m.needs >= 1.2f && m.wake < 0 && m.needs < 1.8f)
@@ -1149,7 +1228,8 @@ Curve Picture::threadOf(const Drawable& d)
 {
     const Region& r = regionOf(d.session);
     const Place&  p = *d.place;
-    const V3      q{p.x, p.y, p.z};
+    const float   near = nearOf(p);
+    const V3      q    = pulled({p.x, p.y, p.z}, near);
 
     const Place* parent = nullptr;
     if (d.agent >= 0) {
@@ -1157,30 +1237,37 @@ Curve Picture::threadOf(const Drawable& d)
         parent         = a.life.goneMs ? nullptr : f_.layout.panel(a.key);
     }
     const auto edgeOf = [](const Place& box, V3 middle, V3 to) {
-        const float dx = to.x - middle.x, dy = to.y - middle.y;
-        const float k  = std::min({1.f, box.w / 2 / std::max(std::fabs(dx), 1.f),
-                                  box.h / 2 / std::max(std::fabs(dy), 1.f)});
+        const float dx = to.x - middle.x, dy = to.y - middle.y, f = nearOf(box) / 2;
+        const float k  = std::min({1.f, box.w * f / std::max(std::fabs(dx), 1.f),
+                                  box.h * f / std::max(std::fabs(dy), 1.f)});
         return V3{middle.x + dx * k, middle.y + dy * k, middle.z};
     };
     if (parent) {
-        const V3 o{parent->x, parent->y, parent->z}, a = edgeOf(*parent, o, q), b = edgeOf(p, q, o);
+        const V3 o = pulled({parent->x, parent->y, parent->z}, nearOf(*parent));
+        const V3 a = edgeOf(*parent, o, q), b = edgeOf(p, q, o);
         return {a, mix(a, b, .33f), mix(a, b, .67f), b};
     }
+    const Spot root = rootOf(r, p);
+    const V3   b = at(root.p), a = edgeOf(p, q, b);
+    return {b, at(root.p + root.n * .16f), mix(a, b, .35f), a};
+}
 
-    // The root is the nearest of a few places that belong to its key.
+// Where the thread of a panel leaves the cortex: the nearest of a few places that belong
+// to its key.
+Spot Picture::rootOf(const Region& r, const Place& p) const
+{
     Spot  root = r.home;
     float best = 1e9f;
     for (std::uint64_t k = 0; k < 7; ++k) {
         const Spot  s = inRegion(r, p.key + k * 101);
         const V3    o = c_ + s.p * (S_ * kNear);
-        const float d2 = std::hypot(o.x - q.x, o.y - q.y) + (len(s.p - r.home.p) < .07f ? 500 : 0);
-        if (d2 < best) {
-            best = d2;
+        const float d = std::hypot(o.x - p.x, o.y - p.y) + (len(s.p - r.home.p) < .07f ? 500 : 0);
+        if (d < best) {
+            best = d;
             root = s;
         }
     }
-    const V3 b = at(root.p), a = edgeOf(p, q, b);
-    return {b, at(root.p + root.n * .16f), mix(a, b, .35f), a};
+    return root;
 }
 
 void Picture::threads()
@@ -1242,12 +1329,13 @@ void Picture::threads()
         if (e < 0 && b >= .90f && b < 2.4f) {
             // It bursts into the panel: grains fly off along the edges, not in a circle.
             const float x = b - .90f;
-            const V3    p{d.place->x, d.place->y, d.place->z};
+            const float near = nearOf(*d.place);
+            const V3    p    = pulled({d.place->x, d.place->y, d.place->z}, near);
             g_.shock({p, x, 7 * room, 1300, 90, 3});
             for (const float side : {-1.f, 1.f}) {
                 Emitter o;
-                o.at       = p + kY * (side * d.place->h / 2);
-                o.spreadX  = kX * (d.place->w / 2);
+                o.at       = p + kY * (side * d.place->h / 2 * near);
+                o.spreadX  = kX * (d.place->w / 2 * near);
                 o.velocity = kY * (side * 210 * u_);
                 o.outward  = 90 * u_;
                 o.drag     = 3;
@@ -1276,6 +1364,59 @@ void Picture::threads()
     }
 }
 
+// A result: a pale thread that follows the nearest folds from its call to where the
+// leader line starts.
+void Picture::wayBack(const Region& r, const Spot& from, float age, float light)
+{
+    constexpr int kSteps = 14;
+    if (age >= kBack + .28f)
+        return;
+    const V3    a = from.p, b = r.home.p;
+    const float dx = b.x - a.x, dy = b.y - a.y, l = std::max(std::hypot(dx, dy), .02f);
+    const float nx = -dy / l, ny = dx / l;
+
+    std::array<V3, kSteps + 1> way;
+    way.front() = a + from.n * .012f;
+    way.back()  = b + r.home.n * .012f;
+    float off   = 0;
+    for (int i = 1; i < kSteps; ++i) {
+        // Of a few places to both sides the one deepest in a fold, but not far from the
+        // last and always nearer to the end.
+        const float u = static_cast<float>(i) / kSteps;
+        float       best = 1e9f, take = off;
+        Spot        on{mix(a, b, u), from.n};
+        for (int k = -3; k <= 3; ++k) {
+            const float o = off + static_cast<float>(k) * .011f;
+            const auto  s = relief().spot(a.x + dx * u + nx * o, a.y + dy * u + ny * o);
+            if (!s)
+                continue;
+            const float c = std::fabs(fold(s->p)) + std::fabs(static_cast<float>(k)) * .05f +
+                            o * o * 9 * (1 + 5 * u * u);
+            if (c < best) {
+                best = c;
+                take = o;
+                on   = *s;
+            }
+        }
+        off                              = take;
+        way[static_cast<std::size_t>(i)] = on.p + on.n * .012f;
+    }
+
+    // A short way is easily missed beside the leader line, so it is wider and brighter.
+    const float near = 1 - sat((l - .06f) / .16f), head = ease(age / kBack) * kSteps;
+    const float k = 1.5f * light * (1 + .5f * near) * (1 - sat((age - kBack) / .28f)), w = (4.5f + 2 * near) * u_;
+    V3          tip = at(way.front());
+    for (int j = 0; j < kSteps && static_cast<float>(j) < head; ++j) {
+        const float to = std::min(1.f, head - static_cast<float>(j)), behind = head - static_cast<float>(j);
+        const auto  i  = static_cast<std::size_t>(j);
+        const V3    p  = at(way[i]);
+        tip            = at(mix(way[i], way[i + 1], to));
+        g_.line(p, tip, w, w, kThread, k * std::exp(-behind * .16f), k * std::exp(-(behind - to) * .16f));
+    }
+    if (age < kBack)
+        spark(tip, 6 * u_, kThread * (light * (.5f + .5f * near)));
+}
+
 // The strikes of calls: a spark comes down the line, grains fly off where it hits.
 void Picture::hits()
 {
@@ -1292,21 +1433,26 @@ void Picture::hits()
                 from = &d;
 
         if (b.kind == EventKind::ResultArrives) {
-            const float u = b.age / .4f;
-            if (from)
-                spark(threadOf(*from).at(sat(u)), 6 * u_, kMint * (.6f * loud * (1 - sat(u - .9f) * 10)));
-            else if (r.m.lead >= 1)
-                pulse(r.lead, u, kMint, .7f * loud, false);
+            if (from) {
+                if (const float u = b.age / .30f; u < 1) {
+                    const Curve c = threadOf(*from);
+                    stroke(g_, c, 10, .5f * u_, 4 * u_, kMint * (.7f * loud), 0, 1, std::max(0.f, u - .4f), u);
+                    g_.glow(c.at(u), 6 * u_, kMint * (1.3f * loud), 1.6f);
+                }
+            } else if (r.m.lead >= 1) {
+                wayBack(r, h.spot, b.age, (.5f + .5f * vis) * std::max(loud, .7f));
+                pulse(r.lead, (b.age - kBack) / kOut, kMint, .8f * loud, false);
+            }
             continue;
         }
         if (b.age < kLag) {
             const float u = b.age / kLag;
             if (from) {
                 const Curve c = threadOf(*from);
-                stroke(g_, c, 10, 5 * u_, .5f * u_, kGold * (.9f * loud), 1, 0, 1 - u, std::min(1.f, 1.4f - u));
-                spark(c.at(1 - u), 8 * u_, kGold * loud);
+                stroke(g_, c, 10, 6 * u_, .5f * u_, kGold * (.9f * loud), 1, 0, 1 - u, std::min(1.f, 1.4f - u));
+                spark(c.at(1 - u), 5 * u_, kGold * loud);
             } else if (r.m.lead >= 1) {
-                pulse(r.lead, std::max(u, .01f), kGold, loud, true);
+                pulse(r.lead, std::max(u, .01f), kGold, .8f * loud, true);
             }
             continue;
         }
@@ -1351,8 +1497,7 @@ void Picture::birth(const Region& r)
     if (a < 1.2f) {
         // A spark hits a dark place.
         g_.shock({p, a, 6 * room, 900, 80, 3});
-        if (a < .1f)
-            g_.glow(p, 14 * u_, kMint * (2.2f * room * hit(a, .03f, 20)), 1.6f);
+        g_.glow(p, 34 * u_, Col{.45f, 1, .6f} * (1.6f * room * hit(a, .04f, 6)), 2);
         q.at       = p;
         q.ball     = 8 * u_;
         q.outward  = 420 * u_;
@@ -1363,7 +1508,7 @@ void Picture::birth(const Region& r)
         q.age      = a;
         q.size     = 2.2f * u_;
         q.stretch  = .03f;
-        q.color    = kMint * 1.7f;
+        q.color    = kMint * (.2f + sat(a / .22f));   // dim while they are still a ball
         q.colorEnd = kPhosphor * .4f;
         g_.emit(q);
     }
@@ -1396,7 +1541,7 @@ void Picture::birth(const Region& r)
         e.size     = 2.4f * u_;
         e.sizeEnd  = .8f * u_;
         e.stretch  = .02f;
-        e.color    = kMint * 1.5f;
+        e.color    = mix(r.own, kMint, .4f) * 1.1f;
         e.colorEnd = r.own * .3f;
         e.seed     = r.s->key + static_cast<Key>(k) + 2;
         g_.emit(e);
@@ -1410,12 +1555,12 @@ void Picture::end(const Region& r)
     const V3    p = r.anchor;
     if (x < 0) {
         const float grow = sat((a - .3f) / 1.25f);
-        g_.glow(p, (18 + 16 * grow) * u_, mix(r.now, kMint, grow) * (.9f * grow * room), 2);
+        g_.glow(p, (34 + 26 * grow) * u_, mix(r.now, kMint, grow) * (.7f * grow * room), 2.2f);
+        g_.glow(p, 14 * u_, kMint * (1.8f * grow * room), 1.5f);
     } else {
         // The last point goes out.
-        g_.shock({p, x, 11 * room, 1300, 120, 2});
-        if (x < .1f)
-            g_.glow(p, 20 * u_, kMint * (2 * room * hit(x, .02f, 26)), 1.6f);
+        g_.shock({p, x, 9 * room, 1300, 120, 2});
+        g_.glow(p, 44 * u_, Col{.7f, 1, .8f} * (1.8f * room * hit(x, .02f, 12)), 1.8f);
     }
     if (a < .55f)
         return;
@@ -1462,10 +1607,9 @@ void Picture::compaction(const Region& r)
         g_.shock({p, a - .75f, 9 * room, 1000, 120, 2.4f});
     if (a >= 1.55f)
         g_.shock({p, a - 1.55f, 7 * room, 520, 170, 1.7f});
-    // Three slow waves through the folds.
-    for (int k = 0; k < 3; ++k)
-        if (const float x = a - 1.55f - .34f * static_cast<float>(k); x >= 0 && x < 2.4f)
-            ripple(r.home.p, r, 2, x);
+    // And it flows back out through the folds.
+    if (const float x = a - 1.55f; x >= 0 && x < 2.4f)
+        ripple(r.home.p, r, 2, x, .8f * room);
 }
 
 // Into the ceiling while a session waits for the user. It breaks when that is over.
@@ -1481,20 +1625,23 @@ void Picture::beam(const Region& r)
             const float side = h01(k * 7 + 1) - .5f, u = sat(w / (.45f + .5f * h01(k * 3)));
             const V3    q    = p - kY * (high * (static_cast<float>(j) / 9 + .04f)) + V3{side * 260 * out3(u), 90 * u * u, 0} * u_;
             const V3    d    = norm(V3{side * 1.4f * u, -1, 0}) * (high / 9 * .86f * (1 - .5f * u));
-            g_.line(q, q + d, 4 * u_, 4 * u_, mix(Col{1, .35f, .28f}, kMint, sat(u * 1.5f)), 1.2f * (1 - u), .5f * (1 - u));
+            g_.line(q, q + d, 4 * u_, 4 * u_, mix(Col{1, .35f, .28f}, kMint, sat(u * 1.5f)),
+                    1.2f * m.wakeRoom * (1 - u), .5f * m.wakeRoom * (1 - u));
         }
         g_.shock({p, w, 10 * m.wakeRoom, 1300, 130, 2.2f});
+        g_.glow(p, 40 * u_, kMint * (1.2f * m.wakeRoom * hit(w, .04f, 9)), 2);
         return;
     }
     const V3    e = p - kY * (high * out3(a / .10f));
-    const float k = .38f + .55f * std::min(m.beat, 1.5f);
+    // Next to something louder it comes up softer and reaches its strength later.
+    const float k = (.38f + .55f * std::min(m.beat, 1.5f)) * (1 - (1 - m.needsRoom) * (1 - ease((a - .4f) / 1.6f)));
     g_.line(p, e, 26 * u_, 120 * u_, kAlarm, .18f * k, .09f * k);
     g_.line(p, e, 8 * u_, 24 * u_, kAlarm, .70f * k, .42f * k);
     g_.line(p, e, 2.4f * u_, 4 * u_, Col{1, .22f, .18f}, 1.7f * k, k);
     light(p - kY * (high * .45f), 520 * u_, kAlarm * (.045f * k));
     light(p - kY * (high * .90f), 420 * u_, kAlarm * (.050f * k));
     for (int j = 0; j < 2; ++j)
-        g_.shock({p, a - .62f * static_cast<float>(j), (13 - 3 * static_cast<float>(j)) * m.needsRoom, 1500, 140, 1.9f});
+        g_.shock({p, a - kSecondSwell * static_cast<float>(j),(13 - 3 * static_cast<float>(j)) * m.needsRoom, 1500, 140, 1.9f});
     if (a < .1f)
         return;
     Emitter q;
@@ -1603,11 +1750,54 @@ void Picture::motes()
         e.seed     = seed;
         g_.emit(e);
     };
-    mote(9, -1750, 260, 34, .020f, {-48, 14, 0}, 23, 70, 41);
-    mote(26, -1450, 300, 13, .045f, {-50, 22, 0}, 19, 60, 42);
-    mote(70, -1050, 260, 5, .10f, {-46, 25, 0}, 15, 54, 44);
-    mote(240, -640, 260, 1.7f, .55f, {-34, 30, -6}, 9, 60, 43);
-    mote(500, -300, 300, .9f, 1.1f, {-20, 13, 0}, 12, 40, 45);
+    mote(9, -1750, 220, 34, .020f, {-88, 30, 0}, 10, 60, 41);
+    mote(26, -1450, 220, 13, .045f, {-92, 36, 0}, 10, 50, 42);
+    mote(70, -1050, 260, 5, .10f, {-60, 34, 0}, 10, 40, 44);
+    mote(240, -640, 260, 1.7f, .55f, {-38, 28, 0}, 9, 34, 43);
+    mote(500, -300, 300, .9f, 1.1f, {-30, 24, 0}, 12, 24, 45);
+}
+
+// The bolt breaks out of the surface: shards and sparks, on along its way.
+void Picture::breakOut(const Flight& q)
+{
+    const Message& m    = s_.messages[static_cast<std::size_t>(q.index)];
+    const float    age  = flightTime(q.age).landed, room = roomOf(beats_, m.key);
+    if (age < 0 || age > 1.6f)
+        return;
+    const Region& r   = regionOf(q.to);
+    const Curve   c   = path(q);
+    const V3      p   = r.anchor, on = norm(c.at(1) - c.at(.9f));
+    const V3      way = norm(turned(r.home.n) + on * .7f + V3{0, -.35f, 0});
+    g_.glow(p, 46 * u_, Col{.75f, 1, .82f} * (1.1f * room * hit(age, .015f, 24)), 1.9f);
+    for (std::uint64_t k = 0; k < 16; ++k) {
+        const Key   h = m.key + k * 7;
+        const float u = age / (.45f + .55f * h01(h));
+        if (u >= 1)
+            continue;
+        const V3    d    = norm(way + V3{h01(h + 1) - .5f, h01(h + 2) - .5f, h01(h + 3) - .5f} * 1.5f);
+        const float far  = 34 + (150 + 330 * h01(h + 4)) * out3(u), l = (26 + 60 * h01(h + 5)) * (1 - u);
+        const V3    a    = p + (d * far + kY * (150 * u * u)) * u_;
+        const float k1   = room * (1 - u);
+        g_.line(a, a + d * (l * u_), u_, 4.5f * u_, mix(kPhosphor, kMint, 1 - u), .2f * k1, 1.7f * k1);
+    }
+    Emitter e;
+    e.at       = p;
+    e.ball     = 85 * u_;
+    e.velocity = way * (760 * u_);
+    e.outward  = 330 * u_;
+    e.drag     = 2.6f;
+    e.gravity  = kY * (260 * u_);
+    e.count    = static_cast<int>(240 * room);
+    e.life     = 1.4f;
+    e.vary     = .6f;
+    e.age      = age;
+    e.size     = 2.6f * u_;
+    e.sizeEnd  = .8f * u_;
+    e.stretch  = .06f;
+    e.color    = kMint * (.35f + 1.2f * sat(age / .16f));   // dim while they are still close together
+    e.colorEnd = kPhosphor * .3f;
+    e.seed     = m.key + 77;
+    g_.emit(e);
 }
 
 // -------------------------------------------------------------- cards and panels
@@ -1623,8 +1813,9 @@ void Picture::cards()
         const float    side = p.v[kSide], w = p.w, hh = kCard / 2 - 3, pr = m.card, open = out3(pr * 1.6f);
         const float    gold = std::min(1.f, r.gold), struck = std::min(1.f, r.struck);
         const float    shake = m.needs >= 1.2f ? 9 * ringing(m.needs - 1.2f, 7, 5) * m.needsRoom : 0;
-        const V3       ux{std::cos(kTilt * side), 0, std::sin(kTilt * side)}, uy = kY;
-        const V3       mid = V3{p.x, p.y, p.z} +
+        const float    near = nearOf(p);
+        const V3       ux   = V3{std::cos(kTilt * side), 0, std::sin(kTilt * side)} * near, uy = kY * near;
+        const V3       rest = pulled({p.x, p.y, p.z}, near), mid = rest +
                        V3{-side * (5 * gold + 13 * struck + shake), 0, 30 * gold + 70 * struck} * u_;
         const V3       o      = mid - ux * (w / 2) - uy * hh;
         const float    bright = (.52f + .55f * m.energy) * m.stutter * pr + .35f * gold + .5f * struck;
@@ -1632,7 +1823,7 @@ void Picture::cards()
         g_.rect(mid, ux, uy, w / 2 * open, hh, 3, 0, r.now,
                 (.035f + .065f * m.tint + .06f * struck + .06f * std::min(1.f, m.beat) * m.tint) * pr, .90f * pr);
         if (pr > .5f && !s.life.goneMs)
-            g_.claim({p.x, p.y, p.z}, ux, uy, w / 2, hh);
+            g_.claim(rest, ux, uy, w / 2, hh);
         g_.rect(mid + ux * (side * (w / 2 - 2)), ux, uy, 2 + 2 * gold, hh * open, 0, 0, r.now,
                 std::min(.9f, .55f * bright + .5f * struck), 0);
 
@@ -1668,7 +1859,9 @@ void Picture::panels()
     for (Drawable& d : panels_) {
         const Region& r   = regionOf(d.session);
         const Mood&   m   = r.m;
-        PanelInk      ink = rest;
+        const float   near = nearOf(*d.place);
+        const V3      at   = pulled({d.place->x, d.place->y, d.place->z}, near);
+        PanelInk      ink  = rest;
         if (d.kind == PanelKind::Terminal) {
             const float side = d.place->v[kSide];
             const float bright = (.52f + .55f * m.energy) * m.stutter + .3f * r.gold + .3f * r.struck;
@@ -1676,8 +1869,7 @@ void Picture::panels()
             ink.command = mix(r.now, ink.prose, m.tint * .8f);
             ink.bright  = std::min(1.f, .22f + .62f * bright);
             d.presence  = sat((m.card - .15f) / .85f);
-            const V3 ux{std::cos(kTilt * side), 0, std::sin(kTilt * side)};
-            panel(f_, d, {d.place->x, d.place->y, d.place->z}, ux, kY, ink);
+            panel(f_, d, at, V3{std::cos(kTilt * side), 0, std::sin(kTilt * side)} * near, kY * near, ink);
             continue;
         }
         const bool agent = d.kind == PanelKind::Agent;
@@ -1692,7 +1884,7 @@ void Picture::panels()
         if (d.kind == PanelKind::Work)
             ink.prose = {.80f, .72f, .52f};
         const auto sway = static_cast<float>(std::sin(f_.t * .7 + h01(d.place->key) * kTau));
-        panel(f_, d, V3{d.place->x, d.place->y + 1.5f * sway, d.place->z + 26 * kick}, kX, kY, ink);
+        panel(f_, d, at + V3{0, 1.5f * sway, 26 * kick}, kX * near, kY * near, ink);
     }
 }
 
@@ -1731,20 +1923,27 @@ void Picture::draw()
     ink.front      = 15;
     flights(f_, ink, [&](const Flight& q) { return path(q); });
     for (const Flight& q : flightsOf(f_))
-        if (q.flies && regionOf(q.from).s && regionOf(q.to).s)
+        if (q.flies && regionOf(q.from).s && regionOf(q.to).s) {
+            breakOut(q);
             words(q);
+        }
 
     motes();
     cards();
+    const std::size_t before = g_.inst.size();
     panels();
 
-    // Letters never get as bright as white, or they would bloom.
-    constexpr float kMost = .78f;
-    for (Inst& q : g_.inst)
+    // Letters never get as bright as white, or they would bloom. Those of the panels stay
+    // below the names, so that rows that jump do not flicker.
+    constexpr float kMost = .78f, kMostInPanels = .50f;
+    for (std::size_t i = 0; i < g_.inst.size(); ++i) {
+        Inst&       q    = g_.inst[i];
+        const float most = i < before ? kMost : kMostInPanels;
         if (q.type == static_cast<float>(Shape::Glyph))
-            if (const float m = std::max({q.col.r, q.col.g, q.col.b}); m > kMost)
-                q.col = q.col * (kMost / m);
-    stream(f_, kGold * .75f, {.38f, .72f, .46f});
+            if (const float m = std::max({q.col.r, q.col.g, q.col.b}); m > most)
+                q.col = q.col * (most / m);
+    }
+    stream(f_, kGold * .55f, {.30f, .57f, .37f});
 }
 
 void draw(Frame& f) { Picture(f).draw(); }
