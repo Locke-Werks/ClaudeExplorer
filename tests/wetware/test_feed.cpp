@@ -458,8 +458,10 @@ TEST(feedShowsACallAndItsResult)
     const std::int64_t back = unixNowMs();
     add(h.transcript(kA), returned("c1", "made up result", back));
     const ScenePtr result = got.wait([](const Scene& s) { return !s.work.empty() && !s.work[0].rows.empty(); }, 3500);
-    CHECK(result && result->work[0].rows[0].text.str() == "made up result" && result->work[0].rows[0].atMs == back);
-    CHECK(result && told(*result, EventKind::ResultArrives));
+    CHECK(result && result->work[0].rows[0].text.str() == "made up result" && result->work[0].rows[0].atMs >= back);
+    // The rows count from when they were seen, the event keeps the time of the record.
+    const Event* const arrives = result ? told(*result, EventKind::ResultArrives) : nullptr;
+    CHECK(arrives && arrives->atMs == back && arrives->seenMs == result->work[0].rows[0].atMs);
 
     h.session(kB, "bellows");
     CHECK(got.wait([](const Scene& s) { return s.sessions.size() == 2 && told(s, EventKind::SessionAppears); }));
