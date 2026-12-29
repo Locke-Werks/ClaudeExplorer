@@ -236,7 +236,7 @@ std::vector<Stand> standsFor(const std::vector<Profile>& heights, float H, float
     const float tall  = (H - top) / 1598;
     const float amp0  = (n == 1 ? 760.f : n < 3 ? 640.f : n < 4 ? 470.f : 262.f) * tall;
     const float back  = n == 1 ? H / 2 - std::max(310 * tall, under)
-                               : -H / 2 + top + amp0 + (n < 4 ? 70.f : 52.f) * tall;
+                               : -H / 2 + top + amp0 + (n < 4 ? 78.f : 52.f) * tall;   // see kCeiling
     const float front = H / 2 - std::max((n < 4 ? 190.f : 128.f) * tall, under);
 
     const auto weight = [&](std::size_t k) {
@@ -813,6 +813,19 @@ struct Run {
     float lift  = 0;       // land units
 };
 
+// A wave that runs along the crest into the past. The land rises where its front passes
+// and light goes with it, and behind it everything is as it was.
+struct Swell {
+    float x = 0, age = 0;    // where it began
+    float power = 1;         // 1 lifts the land by a fifth
+    float speed = 950;       // land units per second
+    float wide  = 1;
+    float light = 1;
+    Key   seed  = 0;
+
+    float front() const { return x - speed * age; }
+};
+
 // A message on its way lights the land it passes.
 struct Lamp {
     float x = 0, y = 0, power = 0;
@@ -832,8 +845,16 @@ struct Range {
     std::vector<float> callX;   // of each of its calls
     Profile        roof{};   // what lies below this y is behind nearer ranges
     Profile        sheen{};  // the light of the sky that wanders over it, around 1
-    std::vector<Run>  runs;
-    std::vector<Lamp> lamps;
+    Profile        band{};   // the light of the waves that run along it
+    std::vector<Run>   runs;
+    std::vector<Lamp>  lamps;
+    std::vector<Swell> swells;
+
+    // Further down the slope the light of a wave comes a little later.
+    float bandAt(int j, int row) const
+    {
+        return swells.empty() ? 0 : band[static_cast<std::size_t>(std::max(0, j - 3 * row))];
+    }
 
     // How much of its crest burns at x: a new one catches fire from left to right, and
     // one that ends goes out the same way.
@@ -1003,6 +1024,86 @@ float rough(Key key, float x)
     return h01(key + k) * (1 - u) + h01(key + k + 7919) * u;
 }
 
+// ---- the relief that travels
+//
+// The profile stays where it is, since x is time. What wanders over it from the present
+// into the past is a relief that multiplies it: around 1 on average, so that ranges can
+// still be compared, and where there were no calls there is nothing to move.
+
+struct Wavelength {
+    float wide, much, fast;   // land units, share of the height, times the speed of the range
+};
+constexpr std::array<Wavelength, 3> kRelief{{{330, .21f, .75f}, {135, .17f, 1.10f}, {52, .06f, 1.45f}}};
+constexpr float kMostRelief = .30f;
+
+// Adds one relief that travels at `speed` to `all`, and what is small in it to `fine`.
+void addRelief(Profile& all, Profile& fine, Key key, double t, float speed, float share)
+{
+    for (std::size_t w = 0; w < kRelief.size(); ++w) {
+        const Wavelength&  q    = kRelief[w];
+        const double       way  = t * speed * q.fast / q.wide;
+        const double       full = std::floor(way);   // apart, so that it is exact after days
+        const auto         base = static_cast<std::int64_t>(full);
+        const Key          seed = key + 311 * (w + 1);
+        const auto         dice = [&](std::int64_t i) {
+            return 2 * h01(seed + static_cast<std::uint64_t>(i + base + 4096) * 7919) - 1;
+        };
+        float        at   = (kFirstX - kLeft + 2 * kOver) / q.wide + static_cast<float>(way - full);
+        std::int64_t i    = static_cast<std::int64_t>(std::floor(at));
+        float        a    = dice(i), b = dice(i + 1);
+        const float  step = kStep / q.wide;
+        for (std::size_t j = 0; j < kSamples; ++j, at += step) {
+            while (at >= static_cast<float>(i + 1)) {
+                ++i;
+                a = b;
+                b = dice(i + 1);
+            }
+            const float v = (a + (b - a) * ease(at - static_cast<float>(i))) * share;
+            all[j] += v * q.much;
+            if (w)
+                fine[j] += v * (w == 1 ? .7f : .5f);
+        }
+    }
+}
+
+// Near ranges travel faster than the one on the skyline, and those that do not work
+// slowly. Speeds are never blended, or hours of way would pass in a moment: what is
+// blended are two reliefs that each keep their own.
+void travel(Range& r, const Frame& f)
+{
+    constexpr int   kSteps = 2;
+    constexpr float kFast[kSteps + 1]{52, 70, 90}, kSlow[kSteps + 1]{18, 23, 28};
+
+    const Session& s     = *r.s;
+    const auto     works = [](State q) { return q == State::Working ? 1.f : 0.f; };
+    const float    busy  = works(s.before) +
+                       (works(s.state) - works(s.before)) * ease(sat(secondsSince(f.scene, s.stateMs, f.now) / 2.5f));
+    const float at   = std::clamp(r.at.depth, 0.f, 1.f) * kSteps;
+    const int   low  = std::min(static_cast<int>(at), kSteps - 1);
+    const float high = ease(sat((at - static_cast<float>(low) - .4f) / .2f));
+
+    Profile all{}, fine{};
+    float   squares = 0;
+    const auto add = [&](float speed, float share) {
+        if (share > .001f) {
+            addRelief(all, fine, s.key, f.t, speed, share);
+            squares += share * share;
+        }
+    };
+    for (const int k : {0, 1}) {
+        const float share = k ? high : 1 - high;
+        add(kFast[low + k], share * busy);
+        add(kSlow[low + k], share * (1 - busy));
+    }
+    // Two that are mixed are flatter than one.
+    const float whole = 1 / std::sqrt(std::max(squares, .01f));
+    for (std::size_t j = 0; j < kSamples; ++j) {
+        const float v = all[j] * whole / kMostRelief;
+        r.h[j] *= 1 + kMostRelief * v / std::sqrt(1 + v * v);
+        r.sheen[j] = std::max(.2f, r.sheen[j] + .42f * fine[j] * whole);
+    }
+}
+
 // The three thrusts that push a new range out of the ground.
 constexpr std::array<float, 3> kThrusts{.40f, .75f, 1.10f};
 
@@ -1096,11 +1197,10 @@ Picture survey(Frame& f)
         Range& r = p.ranges[i];
         r.h      = r.density;
         shape(r.h, top);
-        deform(r);
         p.of[static_cast<std::size_t>(r.index)] = static_cast<int>(i);
 
-        // Curtains of light from the sky wander over the slopes, against the wind, and
-        // a working range smolders unevenly from the present into the past. An idle one
+        // Curtains of light from the sky wander over the slopes with the wind, and a
+        // working range smolders unevenly from the present into the past. An idle one
         // breathes.
         const float  busy  = sat((r.mood.light - .55f) / .45f) * (1 - r.mood.need);
         const double phase = h01(r.s->key) * kTau;
@@ -1120,17 +1220,117 @@ Picture survey(Frame& f)
         }();
         for (std::size_t j = 0; j < kSamples; ++j) {
             const auto& t = turns[j];
-            const float curtain = t[0] * sky2 - t[1] * sky;
+            const float curtain = t[0] * sky2 + t[1] * sky;
             const float ember   = (t[2] * a2 + t[3] * a) * (.6f + .4f * (t[4] * b2 + t[5] * b));
-            r.sheen[j] = 1 + .22f * curtain + .26f * busy * ember + still;
+            r.sheen[j] = 1 + .26f * curtain + .26f * busy * ember + still;
         }
+        travel(r, f);
+        deform(r);
     }
     return p;
+}
+
+// The waves that events send along the crests. Each kind has its own: a call one front, a
+// result a low narrow one, a subagent two close together, a message a wide high one from
+// where it struck, waking a fast one and rest a slow one that hardly shines. Those that
+// come, go or are compacted move their whole range already.
+void swells(Picture& p)
+{
+    const Beat* cause = nullptr;
+    const auto  add   = [&](Range& r, Swell q) {
+        q.power *= r.mood.card;   // none before a range stands, and they die with it
+        q.seed = cause->subject + static_cast<Key>(cause->kind) * 13 + r.swells.size();
+        if (q.age >= 0 && q.power > .02f && q.front() > kFirstX - 500)
+            r.swells.push_back(q);
+    };
+
+    // Calls and results may come many times a second. The first in each stretch of time
+    // sends the wave for all of them, and a weaker one when the last was a moment ago.
+    // Which one that is depends on its neighbors only, so no wave ever changes later.
+    constexpr std::int64_t kStretch = 2200;
+    constexpr float        kApart   = 1500;
+    struct First {
+        std::int64_t stretch = -1, at = 0;
+    };
+    std::vector<First> last(p.ranges.size());
+    for (const Beat& b : p.beats) {
+        const int i = b.session < 0 ? -1 : p.of[static_cast<std::size_t>(b.session)];
+        if (i < 0)
+            continue;
+        Range& r = p.ranges[static_cast<std::size_t>(i)];
+        cause    = &b;
+        switch (b.kind) {
+        case EventKind::CallStarts:
+        case EventKind::ResultArrives: {
+            const std::int64_t at = p.f.now - std::llround(b.age * 1000), stretch = at / kStretch;
+            First&             was = last[static_cast<std::size_t>(i)];
+            if (was.stretch == stretch)
+                break;
+            const float apart = was.stretch < 0 ? 1 : sat(static_cast<float>(at - was.at) / kApart);
+            was               = {stretch, at};
+            const bool  call  = b.kind == EventKind::CallStarts;
+            const float k     = b.room * apart * apart;
+            add(r, {kNowX + 150, b.age, (call ? 1.1f : .7f) * k, 950, call ? 1.f : .6f,
+                    (call ? 1.5f : 1.2f) * (.5f + .5f * b.flash)});
+            break;
+        }
+        case EventKind::AgentBorn:
+        case EventKind::AgentFinishes:
+            if (const Place* q = p.f.layout.panel(b.subject)) {
+                const float strike = b.kind == EventKind::AgentBorn ? .9f : 1.f;
+                add(r, {q->x / p.u, b.age - strike, .8f * b.room, 800, .7f});
+                add(r, {q->x / p.u, b.age - strike - .38f, .6f * b.room, 800, .7f});
+            }
+            break;
+        case EventKind::MessageLands:
+            for (const Flight& q : flightsOf(p.f))
+                if (p.f.scene.messages[static_cast<std::size_t>(q.index)].key == b.subject && p.range(q.from) &&
+                    p.range(q.to)) {
+                    const V3 end = messagePath(p, q).d * (1 / p.u);
+                    add(r, {end.x / growth(end.z), b.age, 1.15f * b.room, 1050, 1.5f, 1.2f});
+                }
+            break;
+        case EventKind::SessionWakes: add(r, {kNowX + 150, b.age, 1.1f * b.room, 1500, 1.4f, 1.1f}); break;
+        case EventKind::SessionWaits: add(r, {kNowX + 150, b.age - kFireAt, .8f * b.room, 1200, .8f, .8f}); break;
+        case EventKind::SessionRests: add(r, {kNowX + 150, b.age, .8f * b.room, 520, 2.2f, .35f}); break;
+        default: break;
+        }
+    }
+
+    constexpr float kLift = .20f, kRipple = 5;   // of the height, and land units
+    for (Range& r : p.ranges) {
+        if (r.swells.empty())
+            continue;
+        Profile lift{};
+        for (const Swell& q : r.swells) {
+            const float front = q.front(), ahead = 1 / (75 * q.wide), behind = 1 / (190 * q.wide);
+            const float grown = q.power * sat(q.age / .25f);
+            for (int j = 0; j < kSamples; ++j) {
+                const float d = sampleX(j) - front, u = d * (d < 0 ? ahead : behind);
+                if (sampleX(j) > q.x || u * u > 7)
+                    continue;
+                // It begins at a point, not with a step.
+                const float v = grown * std::exp(-u * u) * sat((q.x - sampleX(j)) / 120);
+                lift[static_cast<std::size_t>(j)] += v;
+                r.band[static_cast<std::size_t>(j)] += v * q.light;
+            }
+        }
+        for (std::size_t j = 0; j < kSamples; ++j) {
+            const float v = lift[j];
+            if (v <= 0)
+                continue;
+            // Several at once do not pile up. A plain only ripples.
+            const float up = v / std::sqrt(1 + .5f * v * v);
+            r.h[j] += kLift * up * r.h[j] + kRipple / std::max(r.at.amp, 60.f) * up * (1 - sat(r.h[j] * 8));
+            r.band[j] = std::min(r.band[j], 1.3f);
+        }
+    }
 }
 
 // Finds what strikes whom, before anything is drawn.
 void gather(Picture& p)
 {
+    swells(p);
     const auto run = [](Range& r, Run q) {
         if (q.age >= 0 && q.age < 4)
             r.runs.push_back(q);
@@ -1204,6 +1404,14 @@ void gather(Picture& p)
                     r.h[static_cast<std::size_t>(j)] += up * std::exp(-d * d);
             }
         }
+    // Whatever comes together, no summit outgrows the room the layout has for it.
+    constexpr float kFree = .90f, kCeiling = 1.18f, kSoft = kCeiling - kFree;
+    for (Range& r : p.ranges)
+        for (float& h : r.h)
+            if (h > kFree) {
+                const float v = (h - kFree) / kSoft;
+                h             = kFree + kSoft * v / std::sqrt(1 + v * v);
+            }
 }
 
 // What nearer ranges hide needs no shapes. The roof leaves room for the camera, which
@@ -1288,6 +1496,15 @@ void mist(Picture& p, const Range& r, const Range& behind)
         g.glow(pointOn(r, x, y, -40), size * r.k,
                c * ((.035f + .085f * h01(key + 4)) * (1 - .5f * d) * h * glow), 1.7f, .24f + .12f * h01(key + 5));
     }
+    // Low light runs through it faster than the mist, and swells and fades on its way.
+    constexpr int kGleams = 5;
+    for (int i = 0; i < kGleams; ++i) {
+        const auto  key = static_cast<Key>(i) * 37 + r.s->key + 600;
+        const float x   = kRight + 450 - p.round(125 + 45 * d, kLoop, (static_cast<float>(i) + .8f * h01(key)) / kGleams);
+        const float k   = .55f + .45f * std::sin(x * .006f + h01(key + 1) * kTau);
+        g.glow(pointOn(r, x, r.at.base - 16 - 22 * h01(key + 2) + bow(x), -40), (230 + 150 * h01(key + 3)) * r.k,
+               mix(c, kCream * (behind.light * r.there), .25f) * (.15f * (1 - .4f * d) * k), 2.0f, .085f);
+    }
 }
 
 // The body of the range. It hides what lies behind it, down to `bottom`.
@@ -1334,14 +1551,15 @@ void shoulders(Picture& p, const Range& r, const std::vector<int>& corners)
                (.42f + .625f * (1 - steep / std::sqrt(1 + steep * steep)));
     };
     const auto struck = [&](int j, float y0, int row) {
-        const float x = sampleX(j);
-        return quiet ? beat
-                     : (.25f + .75f * r.lit(x)) * (beat + 1.15f * std::min(r.flare(x, y0, static_cast<float>(row)), 1.6f));
+        const float x = sampleX(j), band = .9f * r.bandAt(j, row);
+        return quiet ? beat + band
+                     : (.25f + .75f * r.lit(x)) *
+                           (beat + 1.15f * std::min(band + r.flare(x, y0, static_cast<float>(row)), 1.6f));
     };
 
     // The first row follows the corners of the crest. The lower ones are smoother and
     // need fewer.
-    static constexpr std::array<int, 6> kSkip{0, 5, 6, 8, 10, 12}, kSkipFew{0, 1, 2, 2, 3, 3};
+    static constexpr std::array<int, 6> kSkip{0, 3, 4, 5, 6, 8}, kSkipFew{0, 1, 2, 2, 3, 3};
 
     Profile upper = r.h, lower = r.h, work{};
     for (int row = 0; row < rows; ++row) {
@@ -1403,7 +1621,7 @@ void crest(Picture& p, const Range& r, const std::vector<int>& corners)
     // A place on the crest with all that is needed to draw it.
     struct Spot {
         V3    p;
-        float h = 0, light = 0, flare = 0, red = 0;
+        float h = 0, light = 0, calm = 0, flare = 0, red = 0;   // `calm` without the flare
     };
     Canvas&     g     = p.f.g;
     const bool  quiet = r.quiet();
@@ -1415,9 +1633,11 @@ void crest(Picture& p, const Range& r, const std::vector<int>& corners)
         Spot        s;
         s.p     = pointOn(r, x, y);
         s.h     = h;
-        s.flare = quiet ? 0 : std::min(r.flare(x, y, 0), 2.f);
+        s.flare = std::min(r.bandAt(static_cast<int>(j), 0) + (quiet ? 0 : r.flare(x, y, 0)), 2.f);
         s.red   = r.red(x);
-        s.light = (.7f + .6f * std::exp(-age * 7)) * (.4f + .6f * r.sheen[j]) * r.lit(x) * (1 + s.flare + beat * s.red);
+        const float own = (.7f + .6f * std::exp(-age * 7)) * (.4f + .6f * r.sheen[j]) * r.lit(x);
+        s.light         = own * (1 + s.flare + beat * s.red);
+        s.calm          = own * (1 + beat * s.red);
         return s;
     };
     const auto piece = [&](const Spot& a, const Spot& b, float bright, bool halo) {
@@ -1428,10 +1648,14 @@ void crest(Picture& p, const Range& r, const std::vector<int>& corners)
         const Col   own = mix(mix(kAsh, r.tint, r.mood.hue), kPeach, .55f * (a.h + b.h) / 2 * r.mood.hue);
         const Col   c   = mix(mix(own, kCream, white), kEmber * 1.5f, need) * (bright * r.light);
         const float flat = halo ? .3f : .42f + .33f * need, high = halo ? 1.f : 1.1f;
-        const float w    = (halo ? 15 : 2.7f + .9f * need) * r.k;
-        // What was struck glows wider.
-        const float wa = w * (1 + (halo ? 1.2f : .5f) * a.flare), wb = w * (1 + (halo ? 1.2f : .5f) * b.flare);
-        g.line(a.p, b.p, wa, wb, c, (flat + high * a.h) * a.light, (flat + high * b.h) * b.light);
+        if (halo) {
+            g.line(a.p, b.p, 15 * r.k, 15 * r.k, c, (flat + high * a.h) * a.calm, (flat + high * b.h) * b.calm);
+            return;
+        }
+        // What was struck gets wider.
+        const float w = (2.7f + .9f * need) * r.k;
+        g.line(a.p, b.p, w * (1 + .5f * a.flare), w * (1 + .5f * b.flare), c, (flat + high * a.h) * a.light,
+               (flat + high * b.h) * b.light);
     };
 
     std::vector<Spot> spots;
@@ -1448,6 +1672,17 @@ void crest(Picture& p, const Range& r, const std::vector<int>& corners)
     for (std::size_t i = 0; i < last; i += 3)
         if (const std::size_t to = std::min(i + 3, last); !covered(i) || !covered(to))
             piece(spots[i], spots[to], .075f, true);
+
+    // The light around what was struck is soft: as a wide line it would show its joints.
+    if (!quiet || !r.swells.empty())
+        for (int j = 0; j < kSamples; j += 4) {
+            const float x = sampleX(j), y = crestY(r, x);
+            const float v = std::min(r.bandAt(j, 0) + (quiet ? 0 : r.flare(x, y, 0)), 2.f) * r.lit(x);
+            if (v < .03f || hidden(r, x, y))
+                continue;
+            const Col c = mix(mix(r.crest, kCream, .30f * (1 - r.red(x))), kEmber, .6f * r.red(x));
+            g.glow(pointOn(r, x, y), (62 + 26 * v) * r.k, c * (.17f * v * r.light * (.35f + .65f * r.h[static_cast<std::size_t>(j)])), 2.2f);
+        }
 
     if (r.mood.dash <= .001f) {
         for (std::size_t i = 0; i < last; ++i)
@@ -1837,6 +2072,41 @@ void snow(Picture& p, const Range& r)
     }
 }
 
+// What the front of a wave shakes off the crest it passes under.
+void spray(Picture& p, const Range& r)
+{
+    constexpr int   kParts = 7;
+    constexpr float kLife  = 1.5f;
+    for (const Swell& q : r.swells)
+        for (int i = 0; i < kParts; ++i) {
+            const float wide = (kRight - kLeft) / kParts, x1 = std::min(kRight - wide * static_cast<float>(i), q.x);
+            const float x0 = kRight - wide * static_cast<float>(i + 1), age = q.age - (q.x - x1) / q.speed;
+            if (x1 - x0 < 60 || age < 0 || age > kLife + wide / q.speed)
+                continue;
+            // Each part starts at once along its whole length, so it is short and its
+            // grains are thrown one after the other.
+            Emitter e  = grains(r, x0, x1);
+            e.velocity = V3{-.16f * q.speed, -105, 0} * r.k;
+            e.outward  = 34 * r.k;
+            e.gravity  = kY * (120 * r.k);
+            e.drag     = 1.1f;
+            e.wander   = 26 * r.k;
+            e.count    = static_cast<int>(64 * q.power * r.there);
+            e.life     = kLife;
+            e.vary     = .6f;
+            e.age      = age;
+            e.stagger  = wide / q.speed;
+            e.size     = 2.7f * r.k;
+            e.sizeEnd  = 1.3f * r.k;
+            e.stretch  = .025f;
+            e.color    = mix(mix(r.tint, kCream, .65f), kEmber, r.mood.need) * (1.0f * q.light);
+            e.colorEnd = r.tint * .35f;
+            e.twinkle  = .4f;
+            e.seed     = q.seed + static_cast<Key>(i) + 200;
+            p.f.g.emit(e);
+        }
+}
+
 // How much of the context is used, from the left edge. Amber when it runs out.
 void river(Picture& p, const Range& r)
 {
@@ -1921,6 +2191,7 @@ void drawLand(Picture& p)
         crest(p, r, corners);
         calls(p, r);
         snow(p, r);
+        spray(p, r);
         river(p, r);
         if (i + 1 == p.ranges.size())
             mirror(p, r);
