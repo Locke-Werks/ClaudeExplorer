@@ -383,8 +383,23 @@ Cortex and Cerebrum exist as moving prototypes, and their values come from there
 4. **Calm makes the hits.** Between events the picture is dark enough and quiet enough for the next one to count. Impacts get their strength from the contrast, not from more light.
 5. **Working is always visible, waiting is always calm.** A working session moves all the time, unevenly. An idle one breathes once in about 7 seconds. "Waiting on background work" is half bright and dashed. Only "waiting for the user" is red.
 6. **Only real events strike.** Every flash, front and burst has an entry in the event list of the scene. Continuous life may depend on a state, never on chance. The atmosphere is the one exception and never looks like data.
-7. **Everything is a function of the clock.** Effects are computed from the time of their event, without state from frame to frame. A dropped frame changes nothing, and any moment can be rendered alone for a test.
-8. **Nothing is replayed.** After a pause or a start, events from before do not strike. Their quiet traces are there.
+7. **Everything is a function of the clock.** Effects are computed from the time of their event, without state from frame to frame. A dropped frame changes nothing, and any moment can be rendered alone for a test. A live event reaches the picture later than the time in its log record, so motion counts from the moment the scene first had the event. Otherwise a strike of 60 ms would be over before its first frame.
+8. **Energy lives in the structure.** An impact lights the material from its point outward, runs through it, bleeds into the neighbors and throws off sparks. No flat white discs: a white core is small and lasts 3 to 5 frames.
+9. **Every kind of event has its own signature in every look,** recognizable without text and in a still picture. Rings do not stand for everything. Fronts follow the surface of the thing and push haze and dust. The core provides fronts, particles and timing, the look provides the shape.
+10. **Nothing is replayed.** After a pause or a start, events from before do not strike. Their quiet traces are there.
+
+### Never a still picture
+
+The test: a scene without any event, two frames one second apart. Sessions, panels, haze and dust must visibly have moved. Targets for one second at a width of 2940 pixels, at any moment:
+
+| Part | Movement in one second |
+|---|---|
+| Sessions and panels | 10 to 25 pixels, and against each other, because they stand at different depths |
+| Haze | Banks move 60 pixels or more, in two layers and directions, and change their shape |
+| Light shafts | 3 to 4 degrees |
+| Dust | Near 150 pixels, middle 40 to 80, far 10 |
+
+The camera runs on closed paths at an even speed, with a period of 25 to 40 seconds, and never stands still at a turning point. Text stays readable: no jitter and no sudden change of direction.
 
 ### Brightness
 
@@ -395,6 +410,16 @@ Set by the user on the HDR desktop. It holds for all looks.
 - Calls of one session share their light: each is multiplied by `min(1, (120 / calls)^0.7)`. Every look has to pass with 600 calls in one session.
 - Plain white areas last at most about 0.1 seconds. After that a flash shows structure: rays, sparks, folds.
 - Check: the share of the picture above white, once a second over a recorded stretch. Its median is at most 0.5 percent.
+
+### Comfort
+
+The picture runs all day, so these are hard limits. The core enforces them, because a live day can bring bursts that no recording has.
+
+- At most 3 large flashes in any second. Large means that 5 percent of the picture or more gets brighter by a tenth of white within 0.1 seconds.
+- At most 0.5 percent of the picture flashes more than 3 times a second.
+- The mean brightness of the picture changes by at most 0.05 of white in 0.1 seconds. The whole picture never goes dark before an impact, only the place around it.
+- The torn picture in Cerebrum belongs to messages only and comes at most every 10 seconds.
+- Check: all three values over a recorded stretch, in the same test as the collision check.
 
 ### What the core provides
 
@@ -425,7 +450,7 @@ The layout reserves room for the camera, see the values of each look. A place is
 | Wakes from waiting | The red breaks in one strike, the color of the look floods back within 0.8 to 1.5 s |
 | Compaction | 0.75 s inward, a hold, opens again at about 1.55 s. The context display falls with the recorded value |
 
-**When much happens at once.** Calls closer together than 100 ms at the same session share one front. Two big moments on the same session run one after the other: the second waits until the first has struck, at most 1 second. Switches between working and waiting on background work that last less than 400 ms are not shown, because the recorded state can flip several times a second.
+**When much happens at once.** One big event leads and is played fully, by the order in rule 3. Others that start within 1.2 seconds of it run at about 40 percent of light, particles and front, with an unchanged course. Calls during a big moment run at half. Calls closer together than 100 ms at the same session share one front. Switches between working and waiting on background work that last less than 400 ms are not shown, because the recorded state can flip several times a second.
 
 ### Cortex in motion
 
@@ -436,9 +461,9 @@ Camera: up to 0.072 rad sideways, 0.038 rad up and down, 34 units in depth.
 | Always | Filaments sway, light runs inward along them. A working nucleus beats twice every 1.55 s with uneven gaps. Banks of haze drift past each other and take the color of the nearest nucleus |
 | Tool call | A filament whips out in 0.12 s and quivers, light runs to its tip, amber sparks burst there, the nucleus recoils. The call of a subagent flashes its panel first and runs down the link in 0.2 s |
 | Result | A white spark runs down the filament of that call into the nucleus in 0.42 s |
-| Message | The sender drains to a quarter of its light, recoils at launch, and the comet lands with three rings and a push on the receiver |
-| Session appears | Haze and 1,500 particles spiral in to one point within 1.0 s, a beat of darkness, ignition at 1.2 s, filaments grow in a cascade until 2.2 s |
-| Session ends | Filaments are drawn in, the nucleus swells and collapses at 1.25 s, one last ring, embers over a dark patch |
+| Message | The sender drains to a quarter of its light, recoils at launch, and the comet pushes the receiver away. It swings back, its filaments blow to the far side like hair, a torn front runs through the haze |
+| Session appears | Haze and 1,500 particles spiral in to one point within 1.0 s, the place around it goes dark for a beat, ignition at 1.2 s, filaments grow in a cascade until 2.2 s |
+| Session ends | Filaments are drawn in, the nucleus swells and collapses at 1.25 s, embers drift over a dark patch |
 | Subagent born | The membrane bulges for 0.5 s, a drop tears off on a stretching bridge of light and opens into its panel at 1.25 s |
 | Subagent finishes | The panel folds into a drop, flies back and is swallowed at 1.15 s. The membrane wobbles |
 | Starts waiting | The session freezes for 0.15 s, red spreads from the core, beats at 0.35 and 0.85 s run through the haze |
@@ -451,17 +476,17 @@ Camera: up to 0.032 rad sideways, 0.014 rad up and down, 70 units to the side. T
 
 | Event | Choreography |
 |---|---|
-| Always | Light flows along the folds of working regions. Shafts in the color of each region turn with the brain, dust falls through the projector cone, a slice travels through the brain. The projection dims for 0.15 s about four times a minute |
+| Always | Light flows along the folds of working regions. Shafts in the color of each region turn with the brain, dust falls through the projector cone, a slice travels through the brain. The projection ripples softly by a few percent |
 | Tool call | A spark runs down the leader line and strikes the region after 0.16 s, gold light spreads into the folds first |
 | Result | A pale green ripple runs back, the new row types itself in |
-| Message | The region of the sender gathers light, a bolt dives through the inside and lights the tissue it passes while the rest dims. On impact the picture tears for 85 ms and a wave runs through all folds |
+| Message | The region of the sender gathers light, a bolt dives through the inside and lights the tissue it passes while the rest dims. On impact the picture tears for 85 ms and a wave travels over the curved surface of the whole brain |
 | Session appears | A spark hits a dark area, light fills the folds until 1.47 s, two points draw the border, the region ignites at 1.62 s, the leader line shoots out, the terminal opens |
 | Session ends | The leader line retracts, light drains to one point until 1.58 s, the border crumbles into grains that fall into the cone |
 | Subagent born | A piece of light lifts off the region on a thread and bursts into its panel at 0.90 s |
 | Subagent finishes | The panel collapses, the point runs back along the thread and sinks in with a ripple at 0.95 s |
-| Starts waiting | Red creeps in from the border, at 1.2 s a beam slams into the ceiling, the picture tears for 65 ms, red light stands in the haze |
+| Starts waiting | Red creeps in from the border, at 1.2 s a beam slams into the ceiling, red light stands in the haze |
 | Wakes | The beam breaks into pieces that turn green and fall, green sweeps the region in 1.5 s |
-| Compaction | The points of light rush together within 0.75 s, strike, and spread again with three slow rings |
+| Compaction | The points of light rush together within 0.75 s, strike, and flow apart again |
 
 ### Substrate in motion
 
@@ -513,7 +538,7 @@ A city at night in rain and smog. Camera: a slow flight over the roofs.
 | Session ends | Power fails from the top down, storey by storey, the sign flickers once and dies, the dark tower sinks into the smog |
 | Subagent born | A craft drops off the roof, draws a cable behind it, and hangs up its billboard at its place |
 | Subagent finishes | The billboard folds, the craft returns and lands, the roof lights up in a ring |
-| Starts waiting | The tower goes dark for 0.15 s, the red outline draws itself upward, the beacon fires a column into the clouds, two beats light the smog from below |
+| Starts waiting | The tower alone goes dark for 0.15 s, the red outline draws itself upward, the beacon fires a column into the clouds, two beats light the smog from below |
 | Wakes | The column breaks off, the windows switch back on from the bottom up |
 | Compaction | Lit windows fall down through the storeys and gather in the lobby, a white block of light, then the lowest storeys light up again |
 
