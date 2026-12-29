@@ -157,11 +157,14 @@ struct BackgroundTask {
     // writes "[exited with code N]" as the file's last line (seen on CLI
     // 2.1.286), and a monitor whose source has exited has nothing left to
     // watch. Without this a finished watch sat on the canvas for the rest of
-    // its timeout saying, in its own detail line, that it had exited.
+    // its timeout saying, in its own detail line, that it had exited. A shell
+    // gets the same line, and a process it left behind can go on holding the file.
     bool live(std::int64_t nowMs) const
     {
+        if (tail.starts_with("[exited with code "))
+            return false;
         if (kind == TaskKind::Monitor)
-            return expiresAtMs > 0 && nowMs < expiresAtMs && !tail.starts_with("[exited with code ");
+            return expiresAtMs > 0 && nowMs < expiresAtMs;
         return writing;
     }
 };

@@ -136,16 +136,27 @@ std::string readSharedHead(const fs::path& file, std::int64_t maxBytes)
 
 bool writerHoldsOpen(const fs::path& file)
 {
-    // Share mode zero is the whole test. GENERIC_READ rather than write access
-    // so this never needs permission it would not otherwise have, and never
-    // truncates or touches the file if the open does succeed.
-    HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE) {
-        CloseHandle(h);
-        return false;
+    // Leaving FILE_SHARE_WRITE out is the whole test. Readers are let through:
+    // Wetware and Claude Explorer look at the same files, and each took the other
+    // for the command. GENERIC_READ rather than write access so this never needs
+    // permission it would not otherwise have, and never truncates or touches the
+    // file if the open does succeed.
+    //
+    // Up to 1.5.0 Claude Explorer asked by sharing nothing, which keeps this out
+    // too, for a moment. A command still has the file when asked again.
+    for (int tries = 0; tries < 4; ++tries) {
+        if (tries > 0)
+            Sleep(1);
+        HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+            return false;
+        }
+        if (GetLastError() != ERROR_SHARING_VIOLATION)
+            return false;
     }
-    return GetLastError() == ERROR_SHARING_VIOLATION;
+    return true;
 }
 
 std::int64_t ticksToUnixMs(unsigned long long ticks)

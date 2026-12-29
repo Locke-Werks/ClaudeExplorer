@@ -59,7 +59,7 @@ std::string readShared(const fs::path& file, std::int64_t maxBytes);
 std::string readSharedHead(const fs::path& file, std::int64_t maxBytes);
 
 // Whether somebody has this file open for writing, asked by trying to open it
-// with sharing denied.
+// without sharing it for writing. Those who only read it do not count.
 //
 // This answers "is it still running" for a SHELL and for nothing else. Claude
 // Code holds a write handle on a background shell's output file for exactly as

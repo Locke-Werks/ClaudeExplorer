@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
@@ -28,6 +29,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -371,6 +373,59 @@ private slots:
     }
 
     // ---- the watch ----
+
+    void aCommandRunsWhileItsOutputIsOpenForWriting()
+    {
+        QTemporaryDir  dir;
+        const fs::path file = fs::path(dir.path().toStdWString()) / "b1.output";
+        append(file, "one line");
+        QVERIFY(!cf::writerHoldsOpen(file));
+
+        const auto open = [&](DWORD access, DWORD share) {
+            return CreateFileW(file.c_str(), access, share, nullptr, OPEN_EXISTING, 0, nullptr);
+        };
+        constexpr DWORD kAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+        // Another app that shows the sessions reads the same file.
+        const HANDLE reader = open(GENERIC_READ, kAll);
+        QVERIFY(reader != INVALID_HANDLE_VALUE);
+        QVERIFY(!cf::writerHoldsOpen(file));
+
+        const HANDLE writer = open(FILE_APPEND_DATA, kAll);
+        QVERIFY(writer != INVALID_HANDLE_VALUE);
+        QVERIFY(cf::writerHoldsOpen(file));
+        CloseHandle(writer);
+        QVERIFY(!cf::writerHoldsOpen(file));
+        CloseHandle(reader);
+
+        // Claude Explorer up to 1.5.0 asks by opening it for itself alone, which
+        // lasts a moment.
+        std::atomic<bool> stop = false;
+        std::thread       other([&] {
+            while (!stop) {
+                if (const HANDLE h = open(GENERIC_READ, 0); h != INVALID_HANDLE_VALUE)
+                    CloseHandle(h);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+        int wrong = 0;
+        for (int i = 0; i < 300; ++i)
+            wrong += cf::writerHoldsOpen(file);
+        stop = true;
+        other.join();
+        QCOMPARE(wrong, 0);
+    }
+
+    void aCommandThatHasExitedDoesNotRun()
+    {
+        BackgroundTask t;
+        t.kind    = TaskKind::Shell;
+        t.writing = true;
+        t.tail    = "42 of 60";
+        QVERIFY(t.live(kNow));
+        t.tail = "[exited with code 0]";
+        QVERIFY(!t.live(kNow));
+    }
 
     void theWatchReportsWhatIsLoggedAtOnce()
     {
