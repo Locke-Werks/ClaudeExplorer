@@ -40,6 +40,7 @@
       "inherits": "msvc",
       "displayName": "Release",
       "cacheVariables": {
+        "CX_BUILD_TESTS": "ON",
         "CX_HARDENING": "ON"
       }
     },

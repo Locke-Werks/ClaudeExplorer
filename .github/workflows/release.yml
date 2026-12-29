@@ -52,6 +52,15 @@ jobs:
           cmake --preset release
           cmake --build --preset release
 
+      # Here because the ci run on master is cancelled when a release is tagged.
+      # Before staging, so a failure stops the release before anything is signed.
+      - name: Run the viewer tests
+        run: ctest --test-dir build/release -C Release --output-on-failure --no-tests=error
+
+      - name: Run the hook tests
+        shell: pwsh
+        run: ./scripts/test-hooks.ps1 -Exe build/release/bin/Release/cxhook.exe
+
       - name: Stage the payload
         shell: pwsh
         run: ./scripts/stage-payload.ps1 -BuildDir build/release -Config Release
