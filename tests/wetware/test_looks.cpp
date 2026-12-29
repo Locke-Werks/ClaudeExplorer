@@ -1,0 +1,245 @@
+#include "check.h"
+#include "scenes.h"
+
+#include "draw/core.h"
+#include "scene/text_maker.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <set>
+
+// What every look has to keep, checked for every one that is in the menu: text
+// never touches text, nothing is said that is not in the scene, and it can be
+// read. The camera is checked over a few minutes of its drift.
+using namespace cx;
+using namespace cx::wet;
+
+namespace {
+
+constexpr float kW = 2940, kH = 1848;
+
+struct Size {
+    float W, H, ui;
+};
+
+struct Shot {
+    Canvas g;
+    Style  style;
+};
+
+void drawInto(Shot& s, const Look& look, const Scene& scene, const Layout& layout,
+              std::int64_t now, double t, check::PlainGlyphs& glyphs)
+{
+    s.style    = {};
+    s.g.record = true;
+    s.g.begin(glyphs, layout.scale, s.style.dist);
+    Frame f{look, s.g, scene, layout, now, t, layout.W / layout.scale, layout.H / layout.scale,
+            s.style};
+    look.draw(f);
+}
+
+std::string where(const Look& l, int n) { return std::string(l.id) + " with " + std::to_string(n); }
+
+std::string plain(const std::string& s)
+{
+    std::string o;
+    for (const char c : s)
+        if (c != ' ')
+            o += c;
+    return o;
+}
+
+// Everything that may be read on screen, without its spaces: a wrapped line has
+// others than its source.
+std::vector<std::string> allowed(const Scene& s, std::int64_t now)
+{
+    std::vector<std::string> a{">", "~", "x", "-"};
+    const auto add  = [&](const Text& t) { a.push_back(plain(t.str())); };
+    const auto rows = [&](const std::vector<Row>& r) {
+        for (const Row& q : r)
+            add(q.text);
+    };
+    for (const Session& q : s.sessions) {
+        for (const Text& t : {q.name, q.folder, q.activity, q.prompt, q.attention, q.awaits,
+                              stateLine(q, now), stateLine(q, now, false), contextText(q)})
+            add(t);
+        rows(q.rows);
+    }
+    for (const Agent& q : s.agents) {
+        add(q.type);
+        add(q.task);
+        rows(q.rows);
+    }
+    for (const Work& q : s.work) {
+        add(q.tool);
+        add(q.label);
+        rows(q.rows);
+    }
+    for (const TaskList& q : s.tasks) {
+        add(doneText(q));
+        for (const Todo& t : q.items)
+            add(t.text);
+    }
+    for (const Call& q : s.calls) {
+        add(q.who);
+        add(q.tool);
+        add(q.text);
+    }
+    for (const Message& q : s.messages)
+        add(q.words);
+    for (const Conflict& q : s.conflicts)
+        add(q.name);
+    return a;
+}
+
+} // namespace
+
+TEST(textNeverTouchesText)
+{
+    check::PlainGlyphs glyphs;
+    for (const Look* look : looks()) {
+        for (int n = 0; n <= 14; ++n) {
+            for (const Size z : {Size{kW, kH, 1}, Size{1920, 1080, 1}, Size{3840, 2160, 1.5f}}) {
+                const Scene  s = check::madeUp(n);
+                const Layout l = findLayout(*look, s, glyphs, z.W, z.H, z.ui, nullptr);
+                CHECK_NOTE(l.complete,
+                           where(*look, n) + " does not fit at " + std::to_string(int(z.W)));
+                if (!l.complete)
+                    continue;
+                for (const double t : {0.0, 21.0, 67.0, 140.0}) {
+                    Shot shot;
+                    drawInto(shot, *look, s, l, check::kSceneNow, t, glyphs);
+                    const CheckResult r = checkClaims(shot.g, shot.style, z.W, z.H, z.ui);
+                    CHECK_NOTE(n == 0 || r.areas > 0, where(*look, n) + " claims nothing");
+                    for (const std::string& p : r.problems)
+                        CHECK_NOTE(false, where(*look, n) + " at " + std::to_string(int(z.W)) +
+                                              ", t " + std::to_string(int(t)) + ": " + p);
+                }
+            }
+        }
+    }
+}
+
+TEST(allWordsComeFromTheScene)
+{
+    check::PlainGlyphs glyphs;
+    for (const Look* look : looks()) {
+        for (const int n : {0, 1, 3, 9, 14}) {
+            const Scene  s  = check::madeUp(n);
+            const auto   ok = allowed(s, check::kSceneNow);
+            const Layout l  = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
+            Shot         shot;
+            drawInto(shot, *look, s, l, check::kSceneNow, 0, glyphs);
+            for (const DrawnText& d : shot.g.drawn) {
+                const std::string p = plain(d.s);
+                CHECK_NOTE(p.empty() || std::any_of(ok.begin(), ok.end(),
+                                                    [&](const std::string& a) {
+                                                        return a.find(p) != std::string::npos;
+                                                    }),
+                           where(*look, n) + " says \"" + d.s + "\"");
+            }
+        }
+    }
+}
+
+TEST(workingSessionsCanBeRead)
+{
+    check::PlainGlyphs glyphs;
+    for (const Look* look : looks()) {
+        for (const int n : {1, 5, 9, 14}) {
+            const Scene  s = check::madeUp(n);
+            const Layout l = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
+            Shot         shot;
+            drawInto(shot, *look, s, l, check::kSceneNow, 0, glyphs);
+            float least = 1000;
+            for (const DrawnText& d : shot.g.drawn)
+                if (d.busy)
+                    least = std::min(least, d.px);
+            CHECK_NOTE(least > 11.6f, where(*look, n) + " has text of " + std::to_string(least));
+        }
+    }
+}
+
+TEST(everySessionAndPanelHasAPlace)
+{
+    check::PlainGlyphs glyphs;
+    for (const Look* look : looks()) {
+        for (const int n : {1, 9, 14}) {
+            const Scene  s = check::madeUp(n);
+            const Layout l = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
+            for (const Session& q : s.sessions)
+                CHECK_NOTE(q.life.goneMs || l.session(q.key), where(*look, n) + ": session lost");
+            for (const Agent& q : s.agents)
+                CHECK_NOTE(q.life.goneMs ||
+                               s.sessions[static_cast<std::size_t>(q.session)].life.goneMs ||
+                               l.panel(q.key),
+                           where(*look, n) + ": subagent lost");
+        }
+    }
+}
+
+TEST(aNewPanelMovesNothing)
+{
+    check::PlainGlyphs glyphs;
+    for (const Look* look : looks()) {
+        for (const int n : {1, 3, 6}) {
+            const Scene  s = check::madeUp(n);
+            const Layout a = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
+            const Scene  m = check::withOneMoreTool(s);
+            const Layout b = findLayout(*look, m, glyphs, kW, kH, 1, &a);
+            CHECK_NOTE(b.complete, where(*look, n));
+            CHECK_NOTE(b.scale == a.scale, where(*look, n) + " changed its scale");
+            for (const Place& p : a.sessions) {
+                const Place* q = b.session(p.key);
+                CHECK_NOTE(q && std::fabs(q->x - p.x) < .5f && std::fabs(q->y - p.y) < .5f,
+                           where(*look, n) + " moved a session");
+            }
+            for (const Place& p : a.panels) {
+                const Place* q = b.panel(p.key);
+                CHECK_NOTE(q && std::fabs(q->x - p.x) < .5f && std::fabs(q->y - p.y) < .5f,
+                           where(*look, n) + " moved a panel");
+            }
+            Shot shot;
+            drawInto(shot, *look, m, b, check::kSceneNow, 0, glyphs);
+            for (const std::string& p : checkClaims(shot.g, shot.style, kW, kH).problems)
+                CHECK_NOTE(false, where(*look, n) + " after a new panel: " + p);
+        }
+    }
+}
+
+TEST(theSameSceneGivesTheSamePicture)
+{
+    check::PlainGlyphs glyphs;
+    for (const Look* look : looks()) {
+        const Scene  s = check::madeUp(7);
+        const Layout l = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
+        Shot         a, b;
+        drawInto(a, *look, s, l, check::kSceneNow + 500, 3, glyphs);
+        drawInto(b, *look, s, l, check::kSceneNow + 500, 3, glyphs);
+        CHECK_NOTE(a.g.inst.size() == b.g.inst.size() && !a.g.inst.empty(), look->id);
+        CHECK_NOTE(std::equal(a.g.inst.begin(), a.g.inst.end(), b.g.inst.begin(),
+                              [](const Inst& x, const Inst& y) {
+                                  return std::equal(&x.o.x, &x.o.x + sizeof(Inst) / 4, &y.o.x);
+                              }),
+                   look->id);
+    }
+}
+
+TEST(aLayoutIsFoundInTime)
+{
+    check::PlainGlyphs glyphs;
+    for (const Look* look : looks()) {
+        for (const int n : {9, 14}) {
+            const Scene s     = check::madeUp(n);
+            const auto  start = std::chrono::steady_clock::now();
+            findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - start)
+                                .count();
+            std::printf("  %s, layout: %lld ms\n", where(*look, n).c_str(),
+                        static_cast<long long>(ms));
+            CHECK_NOTE(ms < 4000, where(*look, n) + " took " + std::to_string(ms) + " ms");
+        }
+    }
+}

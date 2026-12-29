@@ -23,7 +23,8 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 option(CX_WERROR    "Treat warnings as errors" OFF)
 option(CX_HARDENING "Apply the hardening flags" ON)
 option(CX_BUILD_GUI "Build the viewer" ON)
-option(CX_BUILD_TESTS "Build the viewer's tests, which need Qt Test" OFF)
+option(CX_BUILD_WETWARE "Build Wetware, the wallpaper, which needs no Qt" ON)
+option(CX_BUILD_TESTS "Build the tests; the viewer's need Qt Test" OFF)
 
 include(Warnings)
 include(Hardening)
@@ -57,7 +58,20 @@ set(CX_MANIFEST    "${CMAKE_CURRENT_SOURCE_DIR}/app.manifest")
 # One VERSIONINFO per target, because Explorer shows the description and the
 # original filename and two binaries sharing one set of strings is how an exe
 # ends up claiming to be the other one.
+#
+# With WETWARE at the end it gets Wetware's name, version and icon.
 function(cx_configure_rc out_var internal_name original_filename description)
+    if("WETWARE" IN_LIST ARGN)
+        include(WetwareVersion)
+        set(CX_PRODUCT        "Wetware")
+        set(CX_VERSION_RC     "${WET_VERSION_MAJOR},${WET_VERSION_MINOR},${WET_VERSION_PATCH},0")
+        set(CX_VERSION_RC_STR "${WET_VERSION}.0")
+        set(CX_ICON_PATH      "${CMAKE_SOURCE_DIR}/assets/wetware.ico")
+        if(WET_ICON_PATH)
+            set(CX_ICON_PATH "${WET_ICON_PATH}")
+        endif()
+    endif()
+
     set(CX_RC_INTERNAL_NAME     "${internal_name}")
     set(CX_RC_ORIGINAL_FILENAME "${original_filename}")
     set(CX_RC_DESCRIPTION       "${description}")
@@ -70,12 +84,20 @@ endfunction()
 add_subdirectory(src/core)
 add_subdirectory(src/hook)
 
-if(CX_BUILD_GUI)
-    add_subdirectory(src/gui)
+# Without the viewer this is only cx_sessions, which needs no Qt.
+add_subdirectory(src/gui)
+
+if(CX_BUILD_GUI AND CX_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
+if(CX_BUILD_WETWARE)
+    add_subdirectory(src/wetware)
 
     if(CX_BUILD_TESTS)
         enable_testing()
-        add_subdirectory(tests)
+        add_subdirectory(tests/wetware)
     endif()
 endif()
 

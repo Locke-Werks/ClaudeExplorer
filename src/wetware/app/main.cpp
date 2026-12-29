@@ -15,8 +15,13 @@
 #include <string>
 #include <vector>
 
+#include <cstdio>
+#include <cstdlib>
+#include <cwchar>
+
 #include <windows.h>
 #include <objbase.h>
+#include <psapi.h>
 
 using namespace cx::wet;
 
@@ -28,6 +33,8 @@ constexpr const wchar_t* kMutex = L"Local\\LockeWerks.Wetware";
 constexpr UINT     kDesktopChanged = WM_APP + 0x100;   // the shell uses the low ones
 constexpr UINT_PTR kLookTimer      = 0x4C4B;
 constexpr UINT     kBusyMs         = 5000;   // when a message is in flight at the change
+constexpr UINT_PTR kMeasureTimer   = 0x4D53;
+constexpr UINT     kMeasureMs      = 5000;
 
 std::wstring programFolder()
 {
@@ -66,7 +73,12 @@ public:
     bool start(HINSTANCE instance);
     int  run();
 
+    // `Wetware.exe --measure <file>`: a line of numbers every few seconds. No
+    // text of any session.
+    void measureInto(const wchar_t* file);
+
 private:
+    void measure();
     static LRESULT CALLBACK proc(HWND window, UINT msg, WPARAM wp, LPARAM lp);
     LRESULT handle(UINT msg, WPARAM wp, LPARAM lp);
 
@@ -95,7 +107,38 @@ private:
     bool                      showing_ = false;
     bool                      changeLooks_   = false;
     int                       changeMinutes_ = 0;
+
+    std::wstring  measureFile_;
+    std::uint64_t measuredFrames_ = 0;
+    ULONGLONG     measuredAt_     = 0;
+    std::size_t   visible_        = 0;   // monitors somebody can see
 };
+
+void App::measureInto(const wchar_t* file)
+{
+    measureFile_ = file;
+    measuredAt_  = GetTickCount64();
+    SetTimer(window_, kMeasureTimer, kMeasureMs, nullptr);
+}
+
+void App::measure()
+{
+    const ULONGLONG     now    = GetTickCount64();
+    const std::uint64_t frames = loop_->frames();
+    const double        fps    = (frames - measuredFrames_) * 1000. / std::max(now - measuredAt_, 1ull);
+    measuredFrames_            = frames;
+    measuredAt_                = now;
+
+    PROCESS_MEMORY_COUNTERS memory{};
+    GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof(memory));
+    FILE* out = nullptr;
+    if (_wfopen_s(&out, measureFile_.c_str(), L"a") != 0)
+        return;
+    std::fprintf(out, "visible %zu  fps %.1f  longest gap %.1f ms  gpu %.2f ms  cpu %.2f ms  level %d  memory %.0f MB\n",
+                 visible_, fps, loop_->longestGapMs(), loop_->gpuMs(), loop_->cpuMs(),
+                 static_cast<int>(loop_->level()), memory.WorkingSetSize / 1048576.);
+    std::fclose(out);
+}
 
 bool App::start(HINSTANCE instance)
 {
@@ -239,6 +282,7 @@ void App::update()
     desktop_->setChecking(!s.hidden && state.systemVisible && !shown.empty());
 
     // The feed first: what happened while nobody looked must not fly later.
+    visible_ = visible.size();
     feed_->setWatched(!visible.empty());
     loop_->setVisible(std::move(visible));
 }
@@ -301,6 +345,10 @@ LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp)
             nextLook();
             return 0;
         }
+        if (wp == kMeasureTimer && loop_) {
+            measure();
+            return 0;
+        }
         break;
     case kDesktopChanged:
         if (shell_)
@@ -336,9 +384,11 @@ int WINAPI wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE, _In_ PWSTR, _In
     int code = 1;
     {
         App app;
-        if (app.start(instance))
+        if (app.start(instance)) {
+            if (__argc == 3 && std::wcscmp(__wargv[1], L"--measure") == 0)
+                app.measureInto(__wargv[2]);
             code = app.run();
-        else
+        } else
             MessageBoxW(nullptr, L"Wetware could not start.", L"Wetware", MB_ICONERROR);
     }
     CoUninitialize();

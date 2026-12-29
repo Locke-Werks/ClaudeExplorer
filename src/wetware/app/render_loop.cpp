@@ -302,6 +302,7 @@ void RenderLoop::frame(View& v, double now)
     Output         out;
     out.hdr      = m.hdr;
     out.sdrWhite = m.sdrWhite;
+    out.peak     = 1.6f;   // text lies on the brightest parts and has to stay readable
     out.fade     = shown.fade;
 
     const Picture p{canvas_,
@@ -314,6 +315,11 @@ void RenderLoop::frame(View& v, double now)
                     v.last > 0 ? static_cast<float>(now - v.last) : 0.f};
     r.render(p, out, v.surface->target());
     v.may = false;
+
+    cpuMs_ = (clock() - now) * 1000;
+    gpuMs_ = r.gpuMs();
+    if (v.last > 0)
+        gapMs_ = std::max(gapMs_.load(), (now - v.last) * 1000);
 
     const bool half = only30_ || budget_.level() != Budget::Level::Full;
     v.last          = now;
@@ -343,6 +349,7 @@ void RenderLoop::frame(View& v, double now)
         for (const auto& d : devices_)
             if (d->renderer)
                 d->renderer->setReduced(budget_.level() == Budget::Level::Reduced);
+    shownLevel_ = budget_.level();
 }
 
 void RenderLoop::run()

@@ -184,6 +184,10 @@ float awakeOf(const Frame& f, const Session& s)
 void filaments(Frame& f, const Cell& c)
 {
     const Col base = mix(kViolet * .55f, kCyan, c.awake) * c.there;
+
+    // They all start at the cell and their light adds up there. After a busy hour
+    // each is dimmer, or the middle would burn out and take the name with it.
+    const float share = std::min(1.f, std::pow(120.f / std::max<std::size_t>(c.s->calls.size(), 1), .7f));
     for (const std::int64_t h : c.s->calls) {
         if (h > f.now)
             continue;
@@ -199,7 +203,7 @@ void filaments(Frame& f, const Cell& c)
         const float R = c.r, L = R * (1.2f + 6.5f * age) * grown;
         const Curve v{c.p + d * (R * .55f), c.p + d * (R + L * .35f) + w * (L * .18f),
                       c.p + d * (R + L * .7f) - w * (L * .22f), c.p + d * (R + L)};
-        const float light = .09f + .60f * std::pow(1 - age, 1.8f);
+        const float light = (.09f + .60f * std::pow(1 - age, 1.8f)) * share;
         stroke(f.g, v, 9, 2.0f, .7f, mix(base, kIce * c.there, std::pow(1 - age, 6.f)) * light, 1,
                .25f);
         f.g.glow(v.d, 4 + 3 * (1 - age), base * (light * 1.6f), 2);

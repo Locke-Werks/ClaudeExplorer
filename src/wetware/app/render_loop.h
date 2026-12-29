@@ -45,8 +45,13 @@ public:
     // Something moves that a person follows.
     bool moving() const { return moving_.load(); }
 
-    // Since the start, for tests.
+    // Since the start, for tests and measuring.
     std::uint64_t frames() const { return frames_.load(); }
+    double        gpuMs() const { return gpuMs_.load(); }   // of a recent frame
+    double        cpuMs() const { return cpuMs_.load(); }
+    // The longest time between two frames of one monitor since the last call.
+    double        longestGapMs() { return gapMs_.exchange(0); }
+    Budget::Level level() const { return shownLevel_.load(); }
 
 private:
     struct Device {
@@ -94,6 +99,8 @@ private:
 
     std::atomic<bool>          moving_{false};
     std::atomic<std::uint64_t> frames_{0};
+    std::atomic<double>        gpuMs_{0}, cpuMs_{0}, gapMs_{0};
+    std::atomic<Budget::Level> shownLevel_{Budget::Level::Full};
 
     // The render thread's.
     std::vector<std::unique_ptr<Device>> devices_;
