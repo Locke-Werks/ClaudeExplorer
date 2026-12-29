@@ -372,6 +372,7 @@ void RenderLoop::frame(View& v, double now)
     v.may = false;
 
     stats_.add(FrameStats::Cpu, (clock() - now) * 1000);
+    stats_.add(FrameStats::Map, r.mapMs());
     if (v.last > 0)
         stats_.add(FrameStats::Gap, (now - v.last) * 1000);
     v.last = now;

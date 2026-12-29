@@ -153,7 +153,8 @@ void App::measure()
     const FrameStats::Summary all = loop_->takeStats();
     std::fprintf(out, "visible %zu  fps %.1f", visible_, fps);
     for (const auto& [name, kind] : {std::pair{"gap", FrameStats::Gap}, {"gpu", FrameStats::Gpu},
-                                     {"wait", FrameStats::Wait}, {"cpu", FrameStats::Cpu}}) {
+                                     {"wait", FrameStats::Wait}, {"cpu", FrameStats::Cpu},
+                                     {"map", FrameStats::Map}}) {
         const Spread& s = all.of[kind];
         std::fprintf(out, "  %s %.2f/%.2f/%.2f", name, s.median, s.p95, s.worst);
     }

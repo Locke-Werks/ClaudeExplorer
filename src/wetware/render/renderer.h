@@ -109,6 +109,8 @@ public:
     virtual PassTimes passTimes() const = 0;
     // The times of each picture once, oldest first. False when there are no more.
     virtual bool nextTimes(PassTimes& out) = 0;
+    // How long the last picture waited on the processor for buffers to write to, in ms.
+    virtual double mapMs() const = 0;
 
     virtual void setDetail(Detail detail) = 0;
 

@@ -22,6 +22,7 @@ public:
         Gpu,    // work on the card
         Wait,   // the card waited for a free back buffer, not part of Gpu
         Cpu,    // building a frame, without showing it
+        Map,    // the part of Cpu that waited for buffers to write to
         kKinds
     };
     struct Summary {

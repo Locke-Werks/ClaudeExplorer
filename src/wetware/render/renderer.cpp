@@ -321,6 +321,7 @@ public:
     double    gpuMs() const override { return timer_.result().total; }
     PassTimes passTimes() const override { return timer_.result(); }
     bool      nextTimes(PassTimes& out) override { return timer_.next(out); }
+    double    mapMs() const override { return mapMs_; }
     void      warmUp(std::span<const Picture> pictures, const Output& o) override;
     void      setDetail(Detail detail) override { detail_ = detail; }
     bool      lost() const override
@@ -340,6 +341,7 @@ private:
     Sized*  sizedFor(int w, int h);
     Trails* trailsFor(const Picture& p);
     bool    makeRoom(Stream& s, std::size_t count, UINT stride, UINT bind);
+    bool    map(ID3D11Buffer* buffer, D3D11_MAPPED_SUBRESOURCE& to);
     bool    write(ID3D11Buffer* buffer, const void* data, std::size_t bytes);
 
     void fillConstants(const Picture& p, const Output& o, ID3D11RenderTargetView* target);
@@ -390,7 +392,8 @@ private:
     std::vector<std::size_t> order_;
 
     std::uint64_t frame_  = 0;
-    Detail        detail_ = Detail::Full;
+    double        mapMs_  = 0;
+    Detail       detail_ = Detail::Full;
     bool          lost_   = false;
 };
 
@@ -606,10 +609,23 @@ bool RendererD3D11::makeRoom(Stream& s, std::size_t count, UINT stride, UINT bin
     return !structured || ok(device_->CreateShaderResourceView(s.buffer.Get(), nullptr, &s.view));
 }
 
+// Discard should never wait, but a driver that is out of memory to hand out does.
+bool RendererD3D11::map(ID3D11Buffer* buffer, D3D11_MAPPED_SUBRESOURCE& to)
+{
+    LARGE_INTEGER from, until, rate;
+    QueryPerformanceFrequency(&rate);
+    QueryPerformanceCounter(&from);
+    const HRESULT hr = context_->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &to);
+    QueryPerformanceCounter(&until);
+    mapMs_ += 1000. * static_cast<double>(until.QuadPart - from.QuadPart) /
+              static_cast<double>(rate.QuadPart);
+    return ok(hr);
+}
+
 bool RendererD3D11::write(ID3D11Buffer* buffer, const void* data, std::size_t bytes)
 {
     D3D11_MAPPED_SUBRESOURCE to{};
-    if (!ok(context_->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &to)))
+    if (!map(buffer, to))
         return false;
     std::memcpy(to.pData, data, bytes);
     context_->Unmap(buffer, 0);
@@ -815,7 +831,7 @@ bool RendererD3D11::uploadDraws(const Picture& p, std::size_t shapes, std::size_
         if (!makeRoom(instances_, all, sizeof(Inst), D3D11_BIND_SHADER_RESOURCE))
             return false;
         D3D11_MAPPED_SUBRESOURCE to{};
-        if (!ok(context_->Map(instances_.buffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &to)))
+        if (!map(instances_.buffer.Get(), to))
             return false;
         auto* out = static_cast<Inst*>(to.pData);
         std::copy_n(g.inst.data(), shapes, out);
@@ -827,7 +843,7 @@ bool RendererD3D11::uploadDraws(const Picture& p, std::size_t shapes, std::size_
         if (!makeRoom(emitters_, g.bursts.size(), sizeof(EmitterData), D3D11_BIND_SHADER_RESOURCE))
             return false;
         D3D11_MAPPED_SUBRESOURCE to{};
-        if (!ok(context_->Map(emitters_.buffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &to)))
+        if (!map(emitters_.buffer.Get(), to))
             return false;
         auto* out = static_cast<EmitterData*>(to.pData);
         for (const Canvas::Burst& b : g.bursts) {
@@ -928,6 +944,7 @@ void RendererD3D11::render(const Picture& p, const Output& o, ID3D11RenderTarget
 
 bool RendererD3D11::draw(const Picture& p, const Output& o, ID3D11RenderTargetView* target)
 {
+    mapMs_ = 0;
     ID3D11DeviceContext* const c = context_.Get();
     Sized* const               s = sizedFor(p.width, p.height);
     if (!s)
