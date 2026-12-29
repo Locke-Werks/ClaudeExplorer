@@ -97,15 +97,52 @@ TEST(aMessageStrikesItsReceiverAndDoesNotWait)
     CHECK(land && land->from == 0 && near(land->age, .01f));
 }
 
-TEST(theLouderOneMakesRoom)
+TEST(oneBigMomentLeads)
 {
-    const Scene s = with({event(EventKind::CallStarts, T0, 1),
-                          event(EventKind::CallStarts, T0, 2, -1, 2),
-                          event(EventKind::MessageLands, T0, 0, 1)});
-    const std::vector<Beat> all = beats(s, T0 + 60);
-    CHECK(newest(all, EventKind::CallStarts, 1)->room < .5f);
-    CHECK(newest(all, EventKind::CallStarts, 2)->room == 1);
-    CHECK(newest(all, EventKind::MessageLands, 1)->room == 1);
+    // Others that start with it get less, in the whole picture and for all their course.
+    const Scene s = with({event(EventKind::MessageLands, T0, 0, 1),
+                          event(EventKind::CallStarts, T0 + 100, 2, -1, 2),
+                          event(EventKind::SessionWakes, T0 + 300, 3),
+                          event(EventKind::SessionWakes, T0 + 1250, 4)});
+    for (const std::int64_t later : {1300, 3000}) {
+        const std::vector<Beat> all = beats(s, T0 + later);
+        CHECK(newest(all, EventKind::MessageLands, 1)->room == 1);
+        CHECK(near(newest(all, EventKind::CallStarts, 2)->room, .5f));
+        CHECK(near(newest(all, EventKind::SessionWakes, 3)->room, .4f));
+        // The one that followed does not make others follow.
+        CHECK(newest(all, EventKind::SessionWakes, 4)->room == 1);
+    }
+}
+
+TEST(theLouderOneTakesOver)
+{
+    const Scene s = with({event(EventKind::SessionWakes, T0, 0),
+                          event(EventKind::MessageLands, T0 + 500, 1, 2)});
+    CHECK(newest(beats(s, T0 + 499), EventKind::SessionWakes, 0)->room == 1);
+    const std::vector<Beat> all = beats(s, T0 + 900);
+    CHECK(near(newest(all, EventKind::SessionWakes, 0)->room, .4f));
+    CHECK(newest(all, EventKind::MessageLands, 2)->room == 1);
+}
+
+TEST(aBurstDoesNotFlicker)
+{
+    Scene s;
+    for (int i = 0; i < 12; ++i) {
+        for (const EventKind k : {EventKind::CallStarts, EventKind::MessageLands}) {
+            Event e = event(k, T0 + i * 80, 0, 1, static_cast<Key>(i + 1));
+            e.seenMs = e.atMs;
+            s.events.push_back(e);
+        }
+    }
+    float strong = 0, lit = 0;
+    for (const Beat& b : beats(s, T0 + 1000)) {
+        if (b.kind == EventKind::MessageLands)
+            strong += b.room > .3f;
+        else
+            lit += b.flash == 1;
+    }
+    CHECK(strong <= 3);
+    CHECK(lit <= 3);
 }
 
 TEST(aMessageChargesThenFliesThenLands)

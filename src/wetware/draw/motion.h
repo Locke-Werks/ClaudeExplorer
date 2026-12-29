@@ -70,12 +70,23 @@ struct Beat {
     int       from    = -1;   // the sender of a message
     int       agent   = -1;
     Key       subject = 0;
+    std::int64_t atMs = 0;       // of its record
     bool      front   = true;    // false for a call that shares the front of another
-    float     room    = 1;       // below 1 while something louder rings at its session
+    // How much of its light, particles and front it gets. One big moment leads in the
+    // whole picture, others that start with it run their course at less strength. This
+    // also keeps a burst of events from flickering, so every look multiplies by it.
+    float     room    = 1;
+    // For calls and results: how much a whole session may light up for it. Below 1 when
+    // the last one of the same session was a moment ago.
+    float     flash   = 1;
 };
 
 // Louder is higher. Rests, charges and launches are only the way to something.
 int loudness(EventKind k);
+
+// The room of a message that began to charge, while it charges and flies: that of its
+// launch, and from the impact on that of its impact.
+float roomOf(const std::vector<Beat>& all, Key message);
 
 // All that has begun, oldest first. Two big moments of one session come one after
 // the other: the second waits until the first has struck, at most a second.

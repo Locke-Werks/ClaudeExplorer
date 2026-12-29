@@ -23,6 +23,72 @@ std::int64_t strikeMs(EventKind k)
     }
 }
 
+bool isBig(EventKind k) { return loudness(k) >= 3; }
+
+constexpr float kLeads    = 1.2f;   // seconds that a big moment has for itself
+constexpr float kFollows  = .4f;    // what others get that start within them
+constexpr float kCallsGet = .5f;
+constexpr float kGivesWay = .15f;   // seconds in which a leader steps back for a louder one
+
+// `all` by time, oldest first. What leads does not depend on what comes later, except
+// that something louder takes over.
+void rank(std::vector<Beat>& all)
+{
+    std::vector<std::size_t> leaders;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        Beat&      b    = all[i];
+        const int  loud = loudness(b.kind);
+        const bool big  = isBig(b.kind);
+        bool       led  = false;
+        for (const std::size_t j : leaders) {
+            Beat& a = all[j];
+            if (a.age - b.age >= kLeads)
+                continue;
+            if (big && loud > loudness(a.kind))
+                a.room = std::min(a.room, 1 - (1 - kFollows) * sat(b.age / kGivesWay));
+            else
+                led = true;
+        }
+        if (led)
+            b.room = b.kind == EventKind::CallStarts || b.kind == EventKind::ResultArrives
+                         ? kCallsGet
+                         : kFollows;
+        else if (big)
+            leaders.push_back(i);
+    }
+}
+
+// At most three big ones strike within a second, and a session lights up for its calls
+// at most about three times in one.
+void calm(std::vector<Beat>& all)
+{
+    constexpr float kTooMany = .35f, kTooSoon = .25f, kBetween = .34f;
+
+    const auto strike = [](const Beat& b) { return strikeMs(b.kind) / 1000.f - b.age; };
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (!isBig(all[i].kind))
+            continue;
+        int before = 0;
+        for (std::size_t j = 0; j < all.size(); ++j) {
+            const float d = strike(all[i]) - strike(all[j]);
+            before += j != i && isBig(all[j].kind) && d < 1 && (d > 0 || (d == 0 && j < i));
+        }
+        if (before >= 3)
+            all[i].room *= kTooMany;
+    }
+
+    std::unordered_map<int, float> last;   // the age of the last call that lit its session
+    for (Beat& b : all) {
+        if (b.kind != EventKind::CallStarts && b.kind != EventKind::ResultArrives)
+            continue;
+        const auto at = last.find(b.session);
+        if (at != last.end() && at->second - b.age < kBetween)
+            b.flash = kTooSoon;
+        else
+            last[b.session] = b.age;
+    }
+}
+
 } // namespace
 
 int loudness(EventKind k)
@@ -60,6 +126,7 @@ std::vector<Beat> beats(const Scene& s, std::int64_t now)
         b.from    = e->session;
         b.agent   = e->agent;
         b.subject = e->subject;
+        b.atMs    = e->atMs;
 
         std::int64_t at = e->seenMs;
         if (const std::int64_t strike = strikeMs(e->kind); strike > 0) {
@@ -81,14 +148,21 @@ std::vector<Beat> beats(const Scene& s, std::int64_t now)
         out.push_back(b);
     }
 
-    for (Beat& b : out)
-        for (const Beat& other : out)
-            if (other.session == b.session && loudness(other.kind) > loudness(b.kind))
-                b.room = std::min(b.room, 1 - .65f * hit(other.age, .05f, 1.6f));
-
     std::stable_sort(out.begin(), out.end(),
                      [](const Beat& a, const Beat& b) { return a.age > b.age; });
+    rank(out);
+    calm(out);
     return out;
+}
+
+float roomOf(const std::vector<Beat>& all, Key message)
+{
+    float room = 1;
+    for (const Beat& b : all)
+        if (b.subject == message &&
+            (b.kind == EventKind::MessageLaunches || b.kind == EventKind::MessageLands))
+            room = b.room;
+    return room;
 }
 
 const Beat* newest(const std::vector<Beat>& all, EventKind k, int session, Key subject)

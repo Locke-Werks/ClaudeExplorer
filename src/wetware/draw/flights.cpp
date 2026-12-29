@@ -43,19 +43,20 @@ void charge(Canvas& g, const FlightInk& ink, V3 at, float age, float u, float th
     e.seed     = seed;
     g.emit(e);
 
-    g.glow(at, 60 + 130 * u * u, ink.hot * (.5f * u * u * there), 2.6f);
-    g.arc(at, kX, kY, 170 - 130 * in3(u), 1 + 2 * u, 0, kTau, ink.hot * (.45f * u * there));
+    g.glow(at, 40 + 40 * u * u, ink.hot * (.5f * u * u * there), 2.6f);
+}
+
+// A core that is there for a few frames. What stands around it shows the hit.
+void core(Canvas& g, V3 at, float age, Col hot)
+{
+    if (age < .09f)
+        g.glow(at, 26, hot * (1.6f * hit(age, .02f, 30)), 1.8f);
 }
 
 void launch(Canvas& g, const FlightInk& ink, V3 at, float age, float there)
 {
-    const float u = sat(age / .5f);
     g.shock({at, age, ink.front * .55f * there, 1500, 110, 2.4f});
-    if (u >= 1)
-        return;
-    g.glow(at, 260, ink.hot * (.6f * hit(age, .03f, 6) * there), 2.2f);
-    g.arc(at, kX, kY, 40 + 300 * out3(u), 5 * (1 - u) + .3f, 0, kTau,
-          ink.hot * (.6f * (1 - u) * there));
+    core(g, at, age, ink.hot * (.7f * there));
 }
 
 // `u` is how much of the time of its flight has passed.
@@ -97,15 +98,7 @@ void impact(Canvas& g, const FlightInk& ink, const Curve& c, float age, float th
     const V3  at  = c.at(1);
     const Col hot = ink.hot * there;
     g.shock({at, age, ink.front * there, 1500, 150, 1.5f});
-    g.glow(at, 300, hot * (.7f * hit(age, .02f, 7)), 2.4f);
-    for (int j = 0; j < 3; ++j) {
-        const float a = age - .10f * static_cast<float>(j);
-        const float u = sat(a / (.8f + .25f * static_cast<float>(j)));
-        if (a > 0 && u < 1)
-            g.arc(at, kX, kY, 30 + static_cast<float>(460 - 90 * j) * out3(u),
-                  static_cast<float>(7 - 2 * j) * (1 - u) + .3f, 0, kTau,
-                  hot * ((.8f - .2f * static_cast<float>(j)) * (1 - u) * (1 - u)));
-    }
+    core(g, at, age, hot);
 
     Emitter e;
     e.at       = at;
@@ -189,7 +182,8 @@ void flightWords(Frame& f, const Message& m, const std::function<V3(float)>& at,
 
 void flights(Frame& f, const FlightInk& ink, const std::function<Curve(const Flight&)>& path)
 {
-    Canvas& g = f.g;
+    Canvas&                 g   = f.g;
+    const std::vector<Beat> all = beats(f.scene, f.now);
     for (const Flight& q : flightsOf(f)) {
         const Session& a = f.scene.sessions[static_cast<std::size_t>(q.from)];
         const Session& b = f.scene.sessions[static_cast<std::size_t>(q.to)];
@@ -214,15 +208,16 @@ void flights(Frame& f, const FlightInk& ink, const std::function<Curve(const Fli
             continue;
 
         constexpr float kChargeGoes = .1f, kWordsGo = .2f;   // seconds
+        const float     room        = there * roomOf(all, m.key);
         if (t.launch < kChargeGoes)
             charge(g, ink, c.at(0), static_cast<float>(q.age) / 1000, t.charge,
-                   there * (1 - std::max(0.f, t.launch) / kChargeGoes), m.key);
+                   room * (1 - std::max(0.f, t.launch) / kChargeGoes), m.key);
         if (t.launch >= 0)
-            launch(g, ink, c.at(0), t.launch, there);
+            launch(g, ink, c.at(0), t.launch, room);
         if (t.launch >= 0 && t.landed < 0)
-            comet(g, ink, c, t.head, t.launch * 1000 / (kFlyMs - kChargeMs), there, m.key);
+            comet(g, ink, c, t.head, t.launch * 1000 / (kFlyMs - kChargeMs), room, m.key);
         if (t.landed >= 0)
-            impact(g, ink, c, t.landed, there, m.key);
+            impact(g, ink, c, t.landed, room, m.key);
         if (t.launch >= 0 && t.landed < kWordsGo)
             flightWords(f, m, [&](float u) { return c.at(u); }, lengthOf(c), t.head,
                         ink.hot * (.5f * there * (1 - std::max(0.f, t.landed) / kWordsGo)), 17,
