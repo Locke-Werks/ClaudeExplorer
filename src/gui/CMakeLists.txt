@@ -18,7 +18,6 @@ target_link_libraries(cx_sessions PUBLIC cx_core)
 # the tests can link it.
 add_library(cx_view STATIC
     explorer_window.cpp
-    desktop_wallpaper.cpp
     board_watcher.cpp
     node_explorer_panel.cpp
     node_effects.cpp
