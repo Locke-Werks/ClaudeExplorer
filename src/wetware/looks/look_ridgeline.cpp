@@ -25,6 +25,11 @@
 // The land is measured in units of a picture 2940 wide ("land units"), so that it is
 // the same on every monitor, and only panels and names follow the scale of the
 // layout. All depths and distances of the camera are in land units too.
+//
+// Every range stands on a plane of its own, and all of them on one ground that recedes:
+// the further back, the narrower towards the middle, the higher up and the fainter. x
+// along a range is its own, in time, and `Range::w` takes it to the picture. Heights and
+// places of panels are those of the picture.
 namespace cx::wet {
 namespace {
 
@@ -45,18 +50,22 @@ constexpr float kRight = kWide / 2;
 constexpr float kDist  = 2600;         // of the camera
 constexpr float kNowX  = kRight - 122;   // far enough in to stay in the picture
 
-constexpr float kFar  = 600;    // depth of the range on the skyline
-constexpr float kNear = -250;   // and of the one in front
+constexpr float kFarWide = .64f;   // how wide the range on the skyline is, the one in front is 1
+constexpr float kStill   = .82f;   // and one where the camera's way moves nothing
 
-// The camera goes round a circle at even speed, and the layout leaves it the room.
-constexpr float  kCircle = 48;
-constexpr double kOnce   = 25;   // seconds
-constexpr Sway   kSway{0, 0, .13f, kCircle, kCircle, 0};
+// The camera goes round an ellipse and keeps looking at the middle of the land: what is
+// near slides one way and what is far the other. The layout leaves it the room.
+constexpr float  kAside = 230, kUp = 80;
+constexpr double kOnce  = 28;   // seconds
+
+constexpr float kFarLight = .55f;   // what the air leaves of the light on the skyline
+constexpr float  kTilt  = .13f;  // of the panels at the sides
 
 // ------------------------------------------------------------------ terrain
 
 constexpr float kStep = 10;
-constexpr float kOver = 160;   // how far the land reaches past the picture
+constexpr float kOver = 160;   // how far the land reaches past its hour
+constexpr float kEdge = kRight + 160;   // from the middle to beyond the picture, wherever the camera is
 constexpr int   kSamples = static_cast<int>((kWide + 2 * kOver) / kStep) + 1;
 using Profile = std::array<float, kSamples>;
 
@@ -199,12 +208,21 @@ struct Stand {
     float gap   = 0;   // to the range behind it
 };
 
-float zOf(float depth) { return kFar + (kNear - kFar) * depth; }
+// Goes evenly with the height of the foot in the picture, as on a level ground.
+float wideOf(float depth) { return kFarWide + (1 - kFarWide) * depth; }
+float zOf(float depth) { return kDist * (kStill / wideOf(depth) - 1); }
 float growth(float z) { return (kDist + z) / kDist; }
+// How far the picture at this depth moves for one unit of the camera's way.
+float slideOf(float depth) { return 1 - wideOf(depth) / kStill; }
 
 float crestOf(const Stand& s, const Profile& h, float x)
 {
     return s.base + bow(x) - s.amp * heightAt(h, x);
+}
+// The same at an x of the picture.
+float crestSeen(const Stand& s, const Profile& h, float x)
+{
+    return crestOf(s, h, x / wideOf(s.depth));
 }
 
 // The greatest range on the skyline, the plains close together below it, then ranges
@@ -264,9 +282,9 @@ std::vector<Stand> standsFor(const std::vector<Profile>& heights, float H, float
         Stand& s = out[order[k]];
         s.base   = y;
         s.gap    = k ? gap : 300 * tall;
-        s.depth  = n > 1 ? static_cast<float>(k) / static_cast<float>(n - 1) : .25f;
-        s.tint   = n < 3 ? (k ? 1.f : .16f) : s.depth;
-        const float most = (n < 4 ? 470.f : 215 + 165 * s.depth) * tall;
+        s.depth  = n > 1 ? (y - back) / std::max(all, 1.f) : .75f;
+        s.tint   = n < 3 ? (k ? 1.f : .16f) : static_cast<float>(k) / static_cast<float>(n - 1);
+        const float most = (n < 4 ? 470.f : 380.f) * wideOf(s.depth) * tall;
         s.amp            = k ? std::min(most, std::max(150 * tall, gap * 2.1f)) : amp0;
     }
     return out;
@@ -292,11 +310,16 @@ public:
             float       roof = H / 2;   // the highest crest in front
             for (std::size_t k = order.size(); k-- > 0;) {
                 const std::size_t i    = order[k];
-                const float       h    = heightAt(heights[i], x);
-                const float       y    = crestOf(stands[i], heights[i], x);
+                const float       own  = x / wideOf(stands[i].depth);
+                const float       h    = heightAt(heights[i], own);
+                const float       y    = crestSeen(stands[i], heights[i], x);
                 const float       foot = std::min(roof, stands[i].base);
                 for (float v = y; v < foot; v += kCell)
                     at(c + 1, row(v) + 1) += h * h * (v == y ? 1.f : .06f);
+                // Where the newest calls appear, and the fire of one that waits.
+                if (std::fabs(own - kNowX) < 50)
+                    for (float v = stands[i].base - 150; v < stands[i].base; v += kCell)
+                        at(c + 1, row(v) + 1) += 3;
                 roof = std::min(roof, y);
             }
         }
@@ -329,7 +352,13 @@ private:
     std::vector<float> sum_;
 };
 
-// The free ground for boxes, in land units.
+// A name or a panel, in land units, and how the camera's way moves it: see slideOf().
+struct Stood : Box {
+    float slide = 0;
+};
+
+// The free ground for them. It leaves two of them as much room as the camera can take
+// from it, which is little between neighbors in depth and much between near and far.
 class Field {
 public:
     float x0 = 0, x1 = 0, y0 = 0, y1 = 0, gap = 0;
@@ -345,33 +374,37 @@ public:
         return b.hh + b.lean * u * std::fabs(y);
     }
 
-    void put(const Box& b)
+    void put(const Stood& b)
     {
         Area a;
-        a.x  = b.x;
-        a.y  = b.y;
-        a.hw = halfW(b, b.x) + gap;
-        a.hh = halfH(b, b.x, b.y) + gap;
+        a.x     = b.x;
+        a.y     = b.y;
+        a.hw    = halfW(b, b.x) + gap;
+        a.hh    = halfH(b, b.x, b.y) + gap;
+        a.slide = b.slide;
         taken_.push_back(a);
     }
 
     // Whether b may stand at (x, y). If something is in the way, `next` is the first x
     // to the right where that one no longer is.
-    bool free(const Box& b, float x, float y, float& next) const
+    bool free(const Stood& b, float x, float y, float& next) const
     {
         const float hw = halfW(b, x), hh = halfH(b, x, y);
-        next           = x;
-        if (y - hh < y0 || y + hh > y1 || x + hw > x1) {
+        const float aside = kAside * std::fabs(b.slide), up = kUp * std::fabs(b.slide);
+        next              = x;
+        if (y - hh - up < y0 || y + hh + up > y1 || x + hw + aside > x1) {
             next = std::numeric_limits<float>::max();
             return false;
         }
-        if (x - hw < x0) {
-            next = x0 + b.hw;
+        if (x - hw - aside < x0) {
+            next = x0 + b.hw + aside;
             return false;
         }
         for (const Area& a : taken_) {
-            if (std::fabs(a.x - x) < a.hw + hw && std::fabs(a.y - y) < a.hh + hh) {
-                next = a.x + a.hw + b.hw;
+            const float apart = std::fabs(a.slide - b.slide);
+            if (std::fabs(a.x - x) < a.hw + hw + kAside * apart &&
+                std::fabs(a.y - y) < a.hh + hh + kUp * apart) {
+                next = a.x + a.hw + b.hw + kAside * apart;
                 return false;
             }
         }
@@ -379,11 +412,11 @@ public:
     }
 
     // The cheapest free place. `cost` gets (x, y).
-    template <class F> bool best(Box& b, float yFrom, float yTo, F cost) const
+    template <class F> bool best(Stood& b, float yFrom, float yTo, F cost) const
     {
         constexpr float kDx = 14, kDy = 12;
         float           least = std::numeric_limits<float>::max();
-        Box             found = b;
+        Stood           found = b;
         for (float y = std::max(yFrom, y0 + b.hh); y <= yTo; y += kDy) {
             for (float x = x0 + b.hw; x <= x1;) {
                 float next = 0;
@@ -407,16 +440,17 @@ public:
 
 private:
     struct Area {
-        float x, y, hw, hh;
+        float x, y, hw, hh, slide;
     };
     std::vector<Area> taken_;
 };
 
-Box boxOf(float w, float h, float depth)
+Stood boxOf(float w, float h, float depth)
 {
     const float z = zOf(depth), k = growth(z);
-    Box         b;
-    reach(b, w * k, h * k, z, kDist, kRight, kSway);
+    Stood       b;
+    reach(b, w * k, h * k, z, kDist, kRight, {0, 0, kTilt, 0, 0, 0});
+    b.slide = slideOf(depth);
     return b;
 }
 
@@ -429,7 +463,7 @@ struct Search {
     std::vector<Profile>            heights;
     std::vector<std::size_t>        order;
     std::vector<float>              nameW;   // look units
-    std::vector<Box>                names, panels;
+    std::vector<Stood>              names, panels;
     std::vector<char>               placed;   // panels
     int                             homeless = 0;
 };
@@ -457,21 +491,22 @@ void placeNames(Search& s, const Cover& cover, const std::vector<int>& terminal)
     for (std::size_t k = 0; k < n; ++k) {
         const std::size_t i     = s.order[k];
         const Stand&      stand = s.stands[i];
-        Box               name  = boxOf(s.nameW[i] / s.u, nameH, stand.depth);
+        const float       wide  = wideOf(stand.depth);
+        Stood             name  = boxOf(s.nameW[i] / s.u, nameH, stand.depth);
 
         const int t = terminal[i];
         if (t >= 0 && !s.placed[static_cast<std::size_t>(t)]) {
-            Box&        term = s.panels[static_cast<std::size_t>(t)];
-            const float right = s.field.x1 - term.hw;
-            const float left  = n < 3 ? 0.f : s.field.x0 + 200 + term.hw;
+            Stood&      term = s.panels[static_cast<std::size_t>(t)];
+            const float right = s.field.x1 * wide - term.hw;
+            const float left  = n < 3 ? 0.f : (s.field.x0 + 200) * wide + term.hw;
             const float want =
                 right - (right - left) * static_cast<float>((k * 2) % static_cast<std::size_t>(cols)) /
                             static_cast<float>(cols - 1);
             const float shift = term.hw - name.hw;
 
             // What a name would cost under a terminal at x, on either side of it.
-            const auto nameAt = [&](float x) { return stand.base + bow(x) + nameGap + nameH / 2; };
-            Box        bestName = name;
+            const auto nameAt = [&](float x) { return stand.base + bow(x / wide) + nameGap + nameH / 2; };
+            Stood      bestName = name;
             const auto cost     = [&](float x, float y) {
                 float least = std::numeric_limits<float>::max();
                 for (const int side : {0, 1}) {
@@ -515,9 +550,9 @@ void placeNames(Search& s, const Cover& cover, const std::vector<int>& terminal)
         // Without a terminal, or without room for both: the name alone, as close to
         // the foot of its range as it gets.
         const float foot = stand.base + nameGap + nameH / 2;
-        const float want = s.field.x1 - name.hw;
+        const float want = s.field.x1 * wide - name.hw;
         const bool  ok   = s.field.best(name, foot - 16, foot + 130, [&](float x, float y) {
-            return std::fabs(y - foot - bow(x)) * 8 + (want - x) * .15f +
+            return std::fabs(y - foot - bow(x / wide)) * 8 + std::fabs(want - x) * .15f +
                    160 * cover.of(x, y, name.hw, name.hh);
         });
         if (!ok) {
@@ -541,8 +576,8 @@ void placePanels(Search& s, const Cover& cover, const std::vector<int>& terminal
         for (std::size_t j = 0; j < s.panels.size(); ++j) {
             if (s.placed[j] || slot[j] != i)
                 continue;
-            Box&        b    = s.panels[j];
-            const Box&  home = t >= 0 && s.placed[static_cast<std::size_t>(t)]
+            Stood&       b    = s.panels[j];
+            const Stood& home = t >= 0 && s.placed[static_cast<std::size_t>(t)]
                                    ? s.panels[static_cast<std::size_t>(t)]
                                    : s.names[i];
             // Once one has no place the attempt has failed, and the rest need no search.
@@ -585,18 +620,10 @@ bool layout(LayoutTask& task, Layout& out)
     const float top  = task.streamH() / land + 14;
 
     Search s{task, land / out.scale, {}, {}, {}, {}, {}, {}, {}, {}, 0};
-    Room   whole;
-    whole.W         = kWide;
-    whole.H         = H;
-    const float side = 20 + edgeSway(whole, kDist, kSway);
-    // Up and down the picture moves less: by the shift, and by what the turns and the
-    // way towards it enlarge it at its corners.
-    const float level = kSway.y + H / 2 *
-                        (kSway.z + kRight * kSway.yaw + H / 2 * kSway.pitch) / kDist;
-    s.field.x0  = kLeft + side;
-    s.field.x1  = std::min(kRight - side, kNowX - 34);
-    s.field.y0  = -H / 2 + top + level;
-    s.field.y1  = H / 2 - 14 - level;
+    s.field.x0  = kLeft + 20;
+    s.field.x1  = std::min(kRight - 20, kNowX - 34);
+    s.field.y0  = -H / 2 + top;
+    s.field.y1  = H / 2 - 14;
     s.field.gap = 14 / s.u;
 
     for (std::size_t i = 0; i < n; ++i)
@@ -620,8 +647,8 @@ bool layout(LayoutTask& task, Layout& out)
             return s.stands[a].base < s.stands[b].base;
         });
     } else {
-        const float under = H / 2 - s.field.y1 +
-                            (kNameH * growth(kNear) + kNameGap) / s.u + 24;
+        const float under = H / 2 - s.field.y1 + kUp * std::fabs(slideOf(1)) +
+                            (kNameH + kNameGap) / s.u + 24;
         s.stands = standsFor(s.heights, H, top, under, s.order);
         for (std::size_t i = 0; i < n; ++i)
             s.nameW[i] = nameWidth(task.metrics, sessionAt(task, i), n);
@@ -637,7 +664,7 @@ bool layout(LayoutTask& task, Layout& out)
         slot.push_back(i);
         if (w.kind == PanelKind::Terminal)
             terminal[i] = static_cast<int>(j);
-        Box b = boxOf(w.w / s.u, w.h / s.u, s.stands[i].depth);
+        Stood b = boxOf(w.w / s.u, w.h / s.u, s.stands[i].depth);
         if (const Place* p = task.kept(w)) {
             b.x = p->x / s.u;
             b.y = p->y / s.u;
@@ -652,7 +679,7 @@ bool layout(LayoutTask& task, Layout& out)
     if (task.previous) {
         for (std::size_t i = 0; i < n; ++i) {
             const Place* p = task.previous->session(sessionAt(task, i).key);
-            Box          b = boxOf(s.nameW[i] / s.u, kNameH / s.u, s.stands[i].depth);
+            Stood        b = boxOf(s.nameW[i] / s.u, kNameH / s.u, s.stands[i].depth);
             b.x            = p->x / s.u;
             b.y            = p->y / s.u;
             s.names[i]     = b;
@@ -792,11 +819,12 @@ Mood moodOf(const Frame& f, int i, const std::vector<Beat>& all)
 
 Col tintOf(float t)
 {
-    if (t < .16f)
-        return mix(kPlum, kOrchid, t / .16f);
-    if (t < .42f)
-        return mix(kOrchid, kCoral, (t - .16f) / .26f);
-    return mix(kCoral, kPeach, (t - .42f) / .58f);
+    constexpr float kFirst = .26f, kSecond = .60f;
+    if (t < kFirst)
+        return mix(kPlum, kOrchid, t / kFirst);
+    if (t < kSecond)
+        return mix(kOrchid, kCoral, (t - kFirst) / (kSecond - kFirst));
+    return mix(kCoral, kPeach, (t - kSecond) / (1 - kSecond));
 }
 
 Col rockOf(float depth)
@@ -834,7 +862,7 @@ struct Swell {
 
 // A message on its way lights the land it passes.
 struct Lamp {
-    float x = 0, y = 0, power = 0;
+    float x = 0, y = 0, power = 0;   // where it is seen in the picture
 };
 
 struct Range {
@@ -842,10 +870,13 @@ struct Range {
     const Place*   place = nullptr;
     int            index = 0;   // into Scene::sessions
     Stand          at;
-    float          z = 0, k = 1;   // depth, and how much that enlarges
+    float          z = 0;
+    float          w = 1;          // how wide its plane is in the picture
+    float          g = 1, k = 1;   // for lengths as seen in the picture, and for those of its land
+    float          level = 1;      // see AtLevel
     float          there = 0;
     Mood           mood;
-    float          light = 0;   // of the mood and its presence
+    float          light = 0;   // of the mood, its presence and the air in front of it
     Col            tint, crest, rock;
     Profile        density{}, h{};
     std::vector<float> callX;   // of each of its calls
@@ -893,7 +924,7 @@ struct Range {
                 v += r.power * hit(a, .03f, r.tail) * std::exp(-d / r.reach);
         }
         for (const Lamp& l : lamps) {
-            const float dx = (x - l.x) / 260, dy = (y - l.y) / 230, q = dx * dx + dy * dy;
+            const float dx = (x * w - l.x) / 260, dy = (y - l.y) / 230, q = dx * dx + dy * dy;
             if (q < 9)
                 v += l.power * std::exp(-q);
         }
@@ -916,6 +947,7 @@ struct Picture {
     std::vector<Range> ranges;     // far to near
     std::vector<int>   of;         // from an index into Scene::sessions, -1 for none
     std::vector<Beat>  beats;
+    float              camX = 0, camY = 0;   // where the camera is, in land units
 
     // sin of something that turns `perSecond`, exact after days as well.
     float wave(double perSecond, double phase = 0) const
@@ -939,12 +971,19 @@ struct Picture {
 // ---- anchors: fixed points that motion can start from and land on, in land units.
 // Times Picture::u they are what panel, flights and conflicts work with.
 
-// Where something on a range has to be so that it is seen at (x, y).
-V3 pointOn(const Range& r, float x, float y, float nearer = 0)
+// Where something at the depth of a range has to be so that it is seen at (x, y).
+V3 seenAt(const Range& r, float x, float y, float nearer = 0)
 {
     const float z = r.z - nearer, k = growth(z);
     return {x * k, y * k, z};
 }
+// The same for an x along the range.
+V3 pointOn(const Range& r, float x, float y, float nearer = 0)
+{
+    return seenAt(r, x * r.w, y, nearer);
+}
+// And back: the x along the range of a point in space.
+float alongOf(const Range& r, V3 p) { return p.x / growth(p.z) / r.w; }
 float crestY(const Range& r, float x) { return crestOf(r.at, r.h, x); }
 V3    crestPoint(const Range& r, float x, float nearer = 0)
 {
@@ -956,8 +995,13 @@ V3 callPoint(const Range& r, std::int64_t at, std::int64_t now)
 {
     return crestPoint(r, xOfAge(now - at), 2);
 }
+// The land below a place. Names and panels of a far range may stand beside its hour.
+float landX(const Picture& p, const Range& r, const Place& q)
+{
+    return std::clamp(q.x / p.u / r.w, kLeft + 60, kNowX);
+}
 // The body of a session: the crest above its name.
-float bodyX(const Picture& p, const Range& r) { return r.place->x / p.u; }
+float bodyX(const Picture& p, const Range& r) { return landX(p, r, *r.place); }
 V3    bodyPoint(const Picture& p, const Range& r) { return crestPoint(r, bodyX(p, r), 2); }
 
 float riverY(const Picture& p, const Range& r, float x)
@@ -980,14 +1024,14 @@ float riverEnd(const Session& s) { return kLeft + kWide * std::clamp(s.context, 
 constexpr float kPanelNearer = 24;
 V3 panelPoint(const Picture& p, const Range& r, const Place& q)
 {
-    return pointOn(r, q.x / p.u, q.y / p.u, kPanelNearer);
+    return seenAt(r, q.x / p.u, q.y / p.u, kPanelNearer);
 }
 struct Post {
     V3 foot, edge;
 };
 Post postOf(const Picture& p, const Range& r, const Place& q, int side)
 {
-    const float x = (q.x + static_cast<float>(side) * q.w * .41f) / p.u;
+    const float x = (q.x + static_cast<float>(side) * q.w * .41f) / p.u / r.w;
     const float y = crestY(r, x), middle = q.y / p.u, half = q.h / 2 / p.u;
     return {pointOn(r, x, y, kPanelNearer - 4),
             pointOn(r, x, y > middle ? middle + half : middle - half, kPanelNearer - 4)};
@@ -1003,7 +1047,7 @@ Curve messagePath(const Picture& p, const Flight& m)
     const Key    key = a.s->key * 3 + b.s->key;
     const float  lo = kLeft + 90, hi = kNowX - 30;
     const float  need = std::min(hi - lo, std::max(1000.f, 1.7f * std::fabs(b.at.base - a.at.base) +
-                                                               420 + 260 * h01(key)));
+                                                               420 + 260 * h01(key)) * 2 / (a.w + b.w));
     float x0 = bodyX(p, a), x1 = bodyX(p, b);
     if (std::fabs(x1 - x0) < need) {
         const float dir = x0 != x1 ? (x1 > x0 ? 1.f : -1.f) : h01(key + 1) < .5f ? 1.f : -1.f;
@@ -1166,7 +1210,8 @@ void thrust(Range& r, float x0, float age, float power)
 
 Picture survey(Frame& f)
 {
-    Picture p{f, f.W / kWide, f.H * kWide / f.W, {}, {}, beats(f.scene, f.now)};
+    Picture p{f, f.W / kWide, f.H * kWide / f.W, {}, {}, beats(f.scene, f.now),
+              f.style.camX * kWide / f.layout.W, f.style.camY * kWide / f.layout.W};
     p.of.assign(f.scene.sessions.size(), -1);
     p.ranges.reserve(f.scene.sessions.size());
     for (std::size_t i = 0; i < f.scene.sessions.size(); ++i) {
@@ -1180,10 +1225,15 @@ Picture survey(Frame& f)
         r.index = static_cast<int>(i);
         r.at    = {q->v[0], q->v[1], q->v[2], q->v[3], q->v[4]};
         r.z     = zOf(r.at.depth);
-        r.k     = growth(r.z);
+        r.w     = wideOf(r.at.depth);
+        r.g     = growth(r.z);
+        r.k     = r.g * r.w;
+        r.level = f.level(r.index);
         r.mood  = moodOf(f, static_cast<int>(i), p.beats);
         r.there = r.mood.there;
-        r.light = r.mood.light * r.there;
+        // The air takes light from what is far, but not from one that waits.
+        const float air = kFarLight + (1 - kFarLight) * std::clamp(r.at.depth, 0.f, 1.f);
+        r.light = r.mood.light * r.there * (air + (1 - air) * .8f * r.mood.need);
         r.tint  = tintOf(r.at.tint);
         r.crest = mix(mix(kAsh, r.tint, r.mood.hue), kEmber, r.mood.need);
         r.rock  = rockOf(r.at.depth);
@@ -1284,8 +1334,8 @@ void swells(Picture& p)
         case EventKind::AgentFinishes:
             if (const Place* q = p.f.layout.panel(b.subject)) {
                 const float strike = b.kind == EventKind::AgentBorn ? .9f : 1.f;
-                add(r, {q->x / p.u, b.age - strike, .8f * b.room, 800, .7f});
-                add(r, {q->x / p.u, b.age - strike - .38f, .6f * b.room, 800, .7f});
+                add(r, {landX(p, r, *q), b.age - strike, .8f * b.room, 800, .7f});
+                add(r, {landX(p, r, *q), b.age - strike - .38f, .6f * b.room, 800, .7f});
             }
             break;
         case EventKind::MessageLands:
@@ -1293,7 +1343,7 @@ void swells(Picture& p)
                 if (p.f.scene.messages[static_cast<std::size_t>(q.index)].key == b.subject && p.range(q.from) &&
                     p.range(q.to)) {
                     const V3 end = messagePath(p, q).d * (1 / p.u);
-                    add(r, {end.x / growth(end.z), b.age, 1.15f * b.room, 1050, 1.5f, 1.2f});
+                    add(r, {alongOf(r, end), b.age, 1.15f * b.room, 1050, 1.5f, 1.2f});
                 }
             break;
         case EventKind::SessionWakes: add(r, {kNowX + 150, b.age, 1.1f * b.room, 1500, 1.4f, 1.1f}); break;
@@ -1369,7 +1419,7 @@ void gather(Picture& p)
         } else if (b.kind == EventKind::AgentBorn || b.kind == EventKind::AgentFinishes) {
             const float strike = b.kind == EventKind::AgentBorn ? .9f : 1.f;
             if (const Place* q = p.f.layout.panel(b.subject))
-                run(r, {q->x / p.u, b.age - strike, 1100, 3, .9f * b.room, 380, 13 * b.room});
+                run(r, {landX(p, r, *q), b.age - strike, 1100, 3, .9f * b.room, 380, 13 * b.room});
         }
     }
     for (const Flight& q : flightsOf(p.f)) {
@@ -1387,16 +1437,17 @@ void gather(Picture& p)
         const V3 start = seen(c.a), end = seen(c.d);
         if (t.launch < .25f)
             from.lamps.push_back({start.x, start.y, .9f * room * t.charge * t.charge * (1 - sat(t.launch / .25f))});
-        run(from, {start.x, t.launch, 1300, 5, .7f * room, 420, 10 * room});
+        run(from, {start.x / from.w, t.launch, 1300, 5, .7f * room, 420, 10 * room});
         if (t.launch >= 0 && t.landed < .3f) {
             const V3    head  = seen(c.at(t.head));
             const float light = .8f * room * sat(t.launch * 5) * (1 - sat(t.landed / .3f));
             for (Range& r : p.ranges)
                 r.lamps.push_back({head.x, head.y, light});
-            p.f.g.lights.push_back({c.at(t.head) * p.f.layout.scale, 330 * p.f.layout.W / kWide,
-                                    Col{1, .55f, .34f} * (.030f * light)});
+            const AtLevel full(p.f.g, 1);
+            p.f.g.light(c.at(t.head) * p.f.layout.scale, 330 * p.f.layout.W / kWide,
+                        Col{1, .55f, .34f} * (.030f * light));
         }
-        run(to, {end.x, t.landed, 1900, 2.3f, 1.7f * room, 1700, 30 * room});
+        run(to, {end.x / to.w, t.landed, 1900, 2.3f, 1.7f * room, 1700, 30 * room});
     }
     // The ground lifts as a wave that runs with the light.
     for (Range& r : p.ranges)
@@ -1420,28 +1471,29 @@ void gather(Picture& p)
             }
 }
 
-// What nearer ranges hide needs no shapes. The roof leaves room for the camera, which
-// shifts them against each other.
+// What nearer ranges hide needs no shapes. Where they stand against each other follows
+// from where the camera is.
 void findRoofs(Picture& p)
 {
-    constexpr int   kAside = 5;    // samples
-    constexpr float kBelow = 40;   // land units
-    Profile         nearest;
-    nearest.fill(std::numeric_limits<float>::max());
-    for (std::size_t i = p.ranges.size(); i-- > 0;) {
+    constexpr float kBelow = 24;   // land units
+    for (std::size_t i = 0; i < p.ranges.size(); ++i) {
         Range& r = p.ranges[i];
-        for (int j = 0; j < kSamples; ++j) {
-            const auto a = nearest.begin() + std::max(0, j - kAside);
-            const auto b = nearest.begin() + std::min(kSamples, j + kAside + 1);
-            r.roof[static_cast<std::size_t>(j)] = *std::max_element(a, b) + kBelow;
-        }
-        // One that comes or goes can be seen through.
-        if (r.there < 1)
-            continue;
-        for (int j = 0; j < kSamples; ++j) {
-            const auto  at = static_cast<std::size_t>(j);
-            const float y  = r.at.base + bow(sampleX(j)) - r.at.amp * r.h[at];
-            nearest[at]    = std::min(nearest[at], y);
+        r.roof.fill(std::numeric_limits<float>::max());
+        for (std::size_t k = i + 1; k < p.ranges.size(); ++k) {
+            const Range& n = p.ranges[k];
+            // One that comes or goes can be seen through.
+            if (n.there < 1)
+                continue;
+            const float apart = slideOf(r.at.depth) - slideOf(n.at.depth);
+            const float left = p.camX * apart, up = p.camY * apart;
+            for (int j = 0; j < kSamples; ++j) {
+                const float x = (sampleX(j) * r.w + left) / n.w;
+                const auto  q = static_cast<std::size_t>(
+                    std::clamp((x - kFirstX) / kStep, 0.f, static_cast<float>(kSamples - 2)));
+                const float y = n.at.base + bow(x) - n.at.amp * std::min(n.h[q], n.h[q + 1]) - up;
+                float&      roof = r.roof[static_cast<std::size_t>(j)];
+                roof             = std::min(roof, y + kBelow);
+            }
         }
     }
 }
@@ -1486,16 +1538,18 @@ void mist(Picture& p, const Range& r, const Range& behind)
     const Col   c = mix(behind.crest, behind.tint, behind.mood.need * .8f) * (behind.light * r.there);
     const float d = r.at.depth;
     const float y0 = r.at.base - std::min(r.at.gap * .95f, 260.f), y1 = r.at.base + 8;
-    g.quad(pointOn(r, kFirstX, y0, -40), V3{(kWide + 2 * kOver) * r.k, 0, 0},
-           V3{0, (y1 - y0) * r.k, 0}, c * (.014f * (1 - .75f * d)), 0, 0, 1, 1, 0);
+    // From edge to edge of the picture, wherever the land of a far range ends.
+    g.quad(seenAt(r, -kEdge, y0, -40), V3{2 * kEdge * r.g, 0, 0}, V3{0, (y1 - y0) * r.g, 0},
+           c * (.014f * (1 - .75f * d)), 0, 0, 1, 1, 0);
     // Banks of it flow through the valley, no two alike, the near ones faster.
     constexpr int   kPuffs = 15;
     constexpr float kLoop  = kWide + 900;
     const float     wind   = 58 + 26 * d;
     for (int i = 0; i < kPuffs; ++i) {
         const auto  key  = static_cast<Key>(i) * 31 + r.s->key;
-        const float x    = kRight + 450 - p.round(wind, kLoop, (static_cast<float>(i) + .7f * h01(key)) / kPuffs);
-        const float h    = heightAt(behind.h, x) + .10f;
+        const float seen = kRight + 450 - p.round(wind, kLoop, (static_cast<float>(i) + .7f * h01(key)) / kPuffs);
+        const float x    = seen / r.w;
+        const float h    = heightAt(behind.h, seen / behind.w) + .10f;
         const float size = 210 + 260 * h01(key + 1);
         const float y    = r.at.base - 6 - 34 * h01(key + 2) - 7 * p.wave(.35, h01(key + 3) * kTau);
         const float glow = 1 + .8f * std::min(1.5f, r.quiet() ? 0.f : r.flare(x, r.at.base, 3));
@@ -1506,24 +1560,69 @@ void mist(Picture& p, const Range& r, const Range& behind)
     constexpr int kGleams = 5;
     for (int i = 0; i < kGleams; ++i) {
         const auto  key = static_cast<Key>(i) * 37 + r.s->key + 600;
-        const float x   = kRight + 450 - p.round(125 + 45 * d, kLoop, (static_cast<float>(i) + .8f * h01(key)) / kGleams);
+        const float x   = (kRight + 450 - p.round(125 + 45 * d, kLoop, (static_cast<float>(i) + .8f * h01(key)) / kGleams)) / r.w;
         const float k   = .55f + .45f * std::sin(x * .006f + h01(key + 1) * kTau);
         g.glow(pointOn(r, x, r.at.base - 16 - 22 * h01(key + 2) + bow(x), -40), (230 + 150 * h01(key + 3)) * r.k,
                mix(c, kCream * (behind.light * r.there), .25f) * (.15f * (1 - .4f * d) * k), 2.0f, .085f);
     }
 }
 
-// The body of the range. It hides what lies behind it, down to `bottom`.
+// The air behind a crest, that swallows the light of what lies further back, so that two
+// ranges never run into one.
+void depthBehind(Picture& p, const Range& r)
+{
+    constexpr int kEvery = 8;   // samples
+    for (int j = kEvery / 2; j < kSamples; j += kEvery) {
+        const float x = sampleX(j), h = heightAt(r.h, x), y = crestY(r, x);
+        if (h < .04f || hidden(r, x, y))
+            continue;
+        p.f.g.glow(pointOn(r, x, y + 12), 150 * r.k, Col{0, 0, 0, .62f * r.there * std::min(1.f, h * 4)}, 1.5f);
+    }
+}
+
+// The body of the range. It hides what lies behind it, down to `bottom`. Beyond its hour
+// the land goes on as a plain, without a crest that could be read as calls.
 void slopes(Picture& p, const Range& r, const std::vector<int>& corners, float bottom)
 {
     const float down = std::max(bottom - r.at.base, 240.f) + r.at.amp;
     V3          a    = crestPoint(r, sampleX(corners[0]));
+    for (const float side : {-1.f, 1.f}) {
+        const float end = side < 0 ? kFirstX : sampleX(kSamples - 1), out = side * kEdge / r.w;
+        if (side * (out - end) <= 0)
+            continue;
+        const V3 from = crestPoint(r, end), to = pointOn(r, out, r.at.base + bow(out));
+        p.f.g.quad(from, to - from, V3{0, down * r.g, 0}, r.rock * r.there, .42f, .42f, .05f, .05f, r.there);
+        const float away = end + side * std::min(side * (out - end), 520.f);
+        p.f.g.line(from, pointOn(r, away, r.at.base + bow(away)), 1.6f * r.k, r.k, r.crest * (.34f * r.light), 1, 0);
+    }
     for (std::size_t i = 1; i < corners.size(); ++i) {
         const float x0 = sampleX(corners[i - 1]), x1 = sampleX(corners[i]);
         const V3    b = crestPoint(r, x1);
         if (!hidden(r, x0, crestY(r, x0)) || !hidden(r, x1, crestY(r, x1)))
-            p.f.g.quad(a, b - a, V3{0, down * r.k, 0}, r.rock * r.there, .42f, .42f, .05f, .05f, r.there);
+            p.f.g.quad(a, b - a, V3{0, down * r.g, 0}, r.rock * r.there, .42f, .42f, .05f, .05f, r.there);
         a = b;
+    }
+}
+
+// The ground that all ranges stand on: the same moments of the hour run on it from the
+// foot of one range to that of the next, and to the lower edge of the picture.
+void ground(Picture& p, const Range& r, const Range* next)
+{
+    constexpr std::array<std::int64_t, 9> kMinutes{0, 1, 2, 5, 10, 20, 30, 45, 60};
+
+    // In front of the first range it goes on as steeply as between the last ones.
+    const Range& back  = p.ranges.front();
+    const float  steep = r.at.base - back.at.base > 1 ? (r.w - back.w) / (r.at.base - back.at.base)
+                                                      : (1 - kFarWide) / (.6f * p.H);
+    const float  y     = next ? next->at.base : p.H / 2 + 60;
+    const float  w     = next ? next->w : r.w + steep * (y - r.at.base);
+    const float  g     = kStill / w;
+    const Col    c     = mix(r.crest, r.tint, .5f) * (.30f * r.light);
+    for (const std::int64_t m : kMinutes) {
+        const float x = xOfAge(m * 60'000), much = m == 0 ? 2.2f : 1.f;
+        const V3    a = pointOn(r, x, r.at.base + bow(x));
+        const V3    b{x * w * g, (y + bow(x)) * g, kDist * (g - 1)};
+        p.f.g.line(a, b, 1.2f * r.k, 1.2f * w * g, c * much);
     }
 }
 
@@ -1574,7 +1673,9 @@ void shoulders(Picture& p, const Range& r, const std::vector<int>& corners)
             for (std::size_t j = 1; j + 1 < kSamples; ++j)
                 lower[j] = (work[j - 1] + work[j] * 2 + work[j + 1]) * .25f;
         }
-        const float fade = (1 - static_cast<float>(row) * .11f) * (n < 4 ? .62f : 1.f);
+        // Dark towards the foot, so that the next crest stands out against it.
+        const float low  = static_cast<float>(row) / static_cast<float>(rows);
+        const float fade = n < 4 ? .62f * (1 - .66f * low) : 1.08f * std::exp(-2.3f * low);
         const int   skip = (n < 4 ? kSkipFew : kSkip)[static_cast<std::size_t>(row)];
         float       y1 = y(upper, 0, row), right = lit(upper, 0) * fade * struck(0, y1, row);
         std::size_t corner = 0;
@@ -1592,7 +1693,7 @@ void shoulders(Picture& p, const Range& r, const std::vector<int>& corners)
                 continue;
             const float down = std::max({8.f, y(lower, j, row + 1) - y0, y(lower, next, row + 1) - y1});
             const V3    a = pointOn(r, x0, y0), b = pointOn(r, x1, y1);
-            g.quad(a, b - a, V3{0, down * r.k, 0}, face, 1.7f * left, 1.7f * right, .14f * left, .14f * right, 0);
+            g.quad(a, b - a, V3{0, down * r.g, 0}, face, 1.7f * left, 1.7f * right, .14f * left, .14f * right, 0);
             if (row) {
                 // Where the land gets flat the line runs out.
                 const auto ends = [](float h) { return (.10f + h) * std::clamp(h * 25 - .25f, 0.f, 1.f); };
@@ -1615,7 +1716,8 @@ void contours(Picture& p, const Range& r)
             const float y = r.at.base + static_cast<float>(row) * 6;
             if (hidden(r, x, y) && hidden(r, x + wide / 2, y) && hidden(r, e, y))
                 continue;
-            p.f.g.line(pointOn(r, x, y + bow(x)), pointOn(r, e, y + bow(e)), r.k, r.k, c);
+            p.f.g.line(pointOn(r, x, y + bow(x)), pointOn(r, e, y + bow(e)), r.k, r.k, c, i ? 1.f : 0.f,
+                       i + 1 < kPieces ? 1.f : 0.f);
         }
     }
 }
@@ -1835,6 +1937,7 @@ void strikes(Picture& p, const Range& r)
     for (const Beat& b : p.beats) {
         if (b.session != r.index || b.age > 1.5f || r.mood.card < 1)
             continue;
+        const AtLevel fresh(g, callLevel(p.f, r.index, b.age));
         if (b.kind == EventKind::CallStarts) {
             const float loud = b.room * (b.agent < 0 ? 1.f : .7f);
             const V3    a    = callPoint(r, b.atMs, p.f.now);
@@ -2180,18 +2283,24 @@ void drawLand(Picture& p)
             continue;
 
         // As far down as the next one that stays covers it.
-        float bottom = p.H / 2 + 100;
-        for (std::size_t j = i + 1; j < p.ranges.size(); ++j) {
+        float        bottom = p.H / 2 + 100;
+        const Range* next   = nullptr;
+        for (std::size_t j = i + 1; j < p.ranges.size() && !next; ++j) {
             const Life& l = p.ranges[j].s->life;
             if (!l.goneMs && p.ranges[j].there >= 1) {
-                bottom = p.ranges[j].at.base + 60;
-                break;
+                next   = &p.ranges[j];
+                bottom = next->at.base + 60 + kUp * (slideOf(r.at.depth) - slideOf(next->at.depth));
             }
         }
         const std::vector<int> corners = cornersOf(r);
-        if (i)
+        if (i) {
+            const AtLevel its(p.f.g, p.ranges[i - 1].level);
             mist(p, r, p.ranges[i - 1]);
+            depthBehind(p, r);
+        }
+        const AtLevel its(p.f.g, r.level);
         slopes(p, r, corners, bottom);
+        ground(p, r, next);
         shoulders(p, r, corners);
         contours(p, r);
         crest(p, r, corners);
@@ -2292,12 +2401,12 @@ void blows(Picture& p)
         const Key        key  = p.f.scene.messages[static_cast<std::size_t>(q.index)].key;
         const float      room = roomOf(p.beats, key);
         const Curve      c    = messagePath(p, q);
-        const auto       xOf  = [&](V3 v) { return v.x / p.u / growth(v.z / p.u); };
+        const AtLevel    full(p.f.g, 1);
         if (t.launch < .12f)
-            lightning(p, *from, xOf(c.a), static_cast<float>(q.age) / 1000, t.charge,
+            lightning(p, *from, alongOf(*from, c.a * (1 / p.u)), static_cast<float>(q.age) / 1000, t.charge,
                       room * from->there * (1 - sat(t.launch / .12f)));
         if (t.landed >= 0)
-            strike(p, *to, xOf(c.d), t.landed, room * to->there, key);
+            strike(p, *to, alongOf(*to, c.d * (1 / p.u)), t.landed, room * to->there, key);
     }
 }
 
@@ -2321,10 +2430,13 @@ void messages(Picture& p)
         const float      hour  = 1 - static_cast<float>(q.old) / static_cast<float>(kLinkMs);
         if (there <= 0)
             continue;
-        if (reach > 0)
+        if (reach > 0) {
+            const AtLevel trace(g, flightLevel(p.f, q));
             stroke(g, c, 40, kWidth * .5f, kWidth * .5f, cold * (.035f * hour + .44f * warm * warm), there, there, 0, reach);
+        }
         if (!q.flies || t.launch < 0)
             continue;
+        const AtLevel full(g, 1);
         const float room = there * roomOf(p.beats, m.key);
         g.shock({c.at(0), t.launch, 9 * room, 1500, 110, 2.4f});
         if (t.landed < 0) {
@@ -2375,6 +2487,7 @@ void fires(Picture& p)
         const Mood& m = r.mood;
         if (m.needs < kFireAt || m.wake > 2)
             continue;
+        const AtLevel its(g, r.level);
         const float up   = m.needs - kFireAt;
         const float grow = up < .5f ? over(up / .28f, 2.6f) : 1;
         // A gust tears it off to the left and blows it out.
@@ -2521,9 +2634,12 @@ void boulder(Picture& p, const Range& r, const Drawable& d)
     if ((a.born < 0 || a.born > 2.6f) && (a.gone < 0 || a.gone > 2))
         return;
     Canvas&     g  = p.f.g;
-    const float x1 = std::clamp(d.place->x / p.u, kLeft, kRight), dir = x1 + 640 < kNowX ? 1.f : -1.f, x0 = x1 + 640 * dir;
+    // On its way it shines whatever its panel does.
+    const float   past = a.gone < 0 ? a.born : a.gone;
+    const AtLevel its(g, std::max(d.level, callLevel(p.f, d.session, past)));
+    const float x1 = landX(p, r, *d.place), dir = x1 + 640 < kNowX ? 1.f : -1.f, x0 = x1 + 640 * dir;
     const V3    box = panelPoint(p, r, *d.place);
-    const float kx = d.place->w / 2 / p.u * r.k, ky = d.place->h / 2 / p.u * r.k;
+    const float kx = d.place->w / 2 / p.u * r.g, ky = d.place->h / 2 / p.u * r.g;
     const auto  way = [&](float u) {
         const float x = x0 + (x1 - x0) * sat(u / .82f), hop = std::fabs(std::sin(u * 11)) * 40 * (1 - u);
         return mix(crestPoint(r, x, 8) + V3{0, -(14 + hop) * r.k, 0}, box, ease((u - .74f) / .26f));
@@ -2619,6 +2735,7 @@ void posts(Picture& p, const Range& r, const Drawable& d)
     Canvas&            g   = p.f.g;
     if (d.presence <= .004f)
         return;
+    const AtLevel      its(g, d.level);
     const PanelInk     ink = inkFor(p, r, d);
     const Col          c   = ink.frame * (ink.bright * d.presence);
     const std::int64_t age = sinceSeen(p.f.scene, lastOf(p, r, d), p.f.now);
@@ -2628,7 +2745,7 @@ void posts(Picture& p, const Range& r, const Drawable& d)
         const V3   edge = mix(post.foot, post.edge, d.presence);
         // A long way down is only hinted at, or a full picture would be a forest.
         const float faint = std::min(1.f, 110 / std::max(len(edge - post.foot), 1.f));
-        g.line(post.foot, edge, 1.5f * r.k, 1.5f * r.k, c * (.55f * few), faint, .55f * faint);
+        g.line(post.foot, edge, 1.5f * r.g, 1.5f * r.g, c * (.55f * few), faint, .55f * faint);
         g.glow(post.foot, 15 * r.k, c * (.9f * few), 2.3f);
         if (age >= 700)
             continue;
@@ -2647,8 +2764,9 @@ void nameOf(Picture& p, const Range& r)
     Canvas&        g  = f.g;
     const Session& s  = *r.s;
     const Place&   q  = *r.place;
-    const V3       ux = kX * r.k, uy = kY * r.k;
-    const V3       c  = pointOn(r, q.x / p.u, q.y / p.u) * p.u;
+    const V3       ux = kX * r.g, uy = kY * r.g;
+    const V3       c  = seenAt(r, q.x / p.u, q.y / p.u) * p.u;
+    const AtLevel  its(g, r.level);
     const float    hw = q.w / 2, hh = q.h / 2, most = q.w - 20;
     const float    need = r.mood.need, card = r.mood.card;
     if (card <= .004f)
@@ -2677,8 +2795,8 @@ void nameOf(Picture& p, const Range& r)
 void slab(Picture& p, const Range& r, const Drawable& d)
 {
     const Place& q    = *d.place;
-    const float  turn = -kSway.tilt * std::clamp(q.x / (p.f.W / 2), -1.f, 1.f);
-    const V3     ux   = V3{std::cos(turn), 0, std::sin(turn)} * r.k, uy = kY * r.k;
+    const float  turn = -kTilt * std::clamp(q.x / (p.f.W / 2), -1.f, 1.f);
+    const V3     ux   = V3{std::cos(turn), 0, std::sin(turn)} * r.g, uy = kY * r.g;
     const V3     c    = panelPoint(p, r, q) * p.u;
     PanelInk     ink  = inkFor(p, r, d);
     panel(p.f, d, c, ux, uy, ink);
@@ -2687,7 +2805,8 @@ void slab(Picture& p, const Range& r, const Drawable& d)
     const float head = p.f.look.size.head;
     const float open = head + (q.h - head) * ease(d.presence);
     const V3    y    = c + uy * (open - q.h / 2);
-    const float w    = 3 * r.k;
+    const float w    = 3 * r.g;
+    const AtLevel its(p.f.g, d.level);
     p.f.g.line(y - ux * (q.w / 2), y + ux * (q.w / 2), w, w, ink.frame * (.9f * ink.bright * d.presence));
 }
 
@@ -2700,9 +2819,10 @@ void setStyle(Frame& f)
     st               = {};
     st.dist          = kDist * land;
     const auto turn  = static_cast<float>(std::fmod(f.t / kOnce, 1.0) * 2 * 3.14159265358979);
-    st.camX          = kCircle * land * std::sin(turn);
-    st.camY          = kCircle * land * std::cos(turn);
-    st.fogLen        = 5200 * land;
+    st.camX = st.ox  = kAside * land * std::sin(turn);
+    st.camY = st.oy  = kUp * land * std::cos(turn);
+    // The air is in Range::light: fog would take it from names and panels as well.
+    st.fogLen        = 9000 * land;
     st.blur          = 0;
     st.bloom         = .23f;
     st.aberration    = .0014f;
@@ -2718,10 +2838,11 @@ void air(Picture& p)
         const V3  at = pointOn(r, kNowX - 300, r.at.base - r.at.amp * .5f);
         const Col c  = mix(r.crest, r.tint, .7f * r.mood.need);
         const float land = p.f.layout.W / kWide;
-        p.f.g.lights.push_back({at * land, 420 * land, c * (.005f * r.light)});
+        const AtLevel its(p.f.g, r.level);
+        p.f.g.light(at * land, 420 * land, c * (.005f * r.light));
         // The signal fire on the clouds.
         if (r.mood.beat > .01f && r.mood.wake < 0)
-            p.f.g.lights.push_back({pointOn(r, kNowX, r.at.base - 260) * land, 760 * land, kEmber * (.045f * r.mood.beat)});
+            p.f.g.light(pointOn(r, kNowX, r.at.base - 260) * land, 760 * land, kEmber * (.045f * r.mood.beat));
     }
     float* user = p.f.style.user;
     user[0]     = 1 - there;
@@ -2733,9 +2854,9 @@ void air(Picture& p)
         if (age < 0 || age > 1.6f || row > 4)
             return;
         // Twice, like thunder that has not made up its mind, but soft.
-        user[4 * row]     = x / p.H;
+        user[4 * row]     = x * r.w / p.H;
         user[4 * row + 1] = (r.at.base - r.at.amp) / p.H;
-        user[4 * row + 2] = power * (hit(age, .05f, 4) + .35f * hit(age - .30f, .08f, 3));
+        user[4 * row + 2] = p.f.inBackground(1) * power * (hit(age, .05f, 4) + .35f * hit(age - .30f, .08f, 3));
         user[4 * row + 3] = h01(r.s->key);
         ++row;
     };
@@ -2746,7 +2867,7 @@ void air(Picture& p)
     for (const Flight& q : flightsOf(p.f))
         if (q.flies && p.range(q.from) && p.range(q.to)) {
             const V3 at = messagePath(p, q).d * (1 / p.u);
-            sheet(*p.range(q.to), at.x / growth(at.z), flightTime(q.age).landed,
+            sheet(*p.range(q.to), alongOf(*p.range(q.to), at), flightTime(q.age).landed,
                   roomOf(p.beats, p.f.scene.messages[static_cast<std::size_t>(q.index)].key));
         }
 }

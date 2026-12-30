@@ -564,6 +564,8 @@ Speed. Camera: the view leans into the bends of the tunnel, the vanishing point 
 
 Slow and huge, thunder instead of clicks. Camera: a slow travel sideways, so that near ridges pass in front of far ones.
 
+Each range stands on its own plane on one shared ground: the farther, the smaller towards the centre, the higher and the fainter. Faint rails for the minutes of the hour run over the ground from range to range and converge. The camera turns around a middle plane, so near ranges slide one way and far ones the other. The layout reserves the room that names and panels need for it. The air dims the land and not the text. A dark rim behind each crest keeps two ranges from running into one.
+
 | Event | Choreography |
 |---|---|
 | Always | Mist flows through the valleys, light of the aurora falls in curtains and moves, snow drifts off the crests of working ridges, the water mirrors all of it |
@@ -682,6 +684,7 @@ The app has no main window. The tray icon is its only control.
                             ( ) Substrate
                             ...
                             [ ] Change every 30 minutes
+  [ ] Dim what is quiet
   Settings...
   Open Claude Explorer      (only if it is installed)
   Quit
@@ -690,6 +693,7 @@ The app has no main window. The tray icon is its only control.
 - **Hide wallpaper** is the fast way out for a shared screen, because terminals show whatever a session reads. One click or the shortcut removes the app's windows within one frame, and the normal wallpaper is back. It stays hidden, also after a restart, until the user shows it again. The tray icon shows the state. If the shortcut is taken, the settings say so and offer another.
 - **Look** switches live: the old picture fades out and the new one in, in 400 ms. Both use the same scene, so nothing is lost. The choice is remembered.
 - **Change every 30 minutes** is a proposal and off by default. It waits until no message is in flight.
+- **Dim what is quiet** is off by default, works in every look, takes effect live with a fade of 1.2 s and is remembered. Background, atmosphere, idle sessions and those waiting on background work, with their panels, keep a fifth of their light. Working sessions, their running panels, new calls and messages in flight keep all of it. A session waiting for the user stays fully red, its panels keep about half. A quiet session is lit for a moment while a call or a message happens at it. Nothing moves, only the light changes. The core starts each frame at the quiet level, and a look marks what belongs to a session with `AtLevel`, so whatever it forgets is dim rather than bright.
 - **Settings**: monitors, frame rate, start with Windows, shortcut, minutes for the change. Stored in `%LOCALAPPDATA%\Wetware\settings.json`.
 
 Not proposed, but possible later: hiding the wallpaper by itself while the screen is shared. Windows offers no reliable signal for that.

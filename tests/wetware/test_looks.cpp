@@ -47,14 +47,41 @@ struct Shot {
 };
 
 void drawInto(Shot& s, const Look& look, const Scene& scene, const Layout& layout,
-              std::int64_t now, double t, check::PlainGlyphs& glyphs)
+              std::int64_t now, double t, check::PlainGlyphs& glyphs, float dim = 0)
 {
     s.style    = {};
     s.g.record = true;
     s.g.begin(glyphs, layout.scale, s.style.dist);
     Frame f{look, s.g, scene, layout, now, t, layout.W / layout.scale, layout.H / layout.scale,
             s.style};
+    dimQuiet(f, dim);
     look.draw(f);
+}
+
+// How much light dimming leaves to what is written, on average.
+double lettering(const Shot& s)
+{
+    double sum = 0;
+    for (const DrawnText& d : s.g.drawn)
+        sum += d.level;
+    return sum / static_cast<double>(std::max<std::size_t>(s.g.drawn.size(), 1));
+}
+
+// A scene in which all sessions have been in one state for long.
+Scene allIn(State state, int n)
+{
+    Scene s = check::madeUp(n);
+    s.events.clear();
+    s.messages.clear();
+    s.calls.clear();
+    s.conflicts.clear();
+    for (Session& q : s.sessions) {
+        q.state = q.before = state;
+        q.life             = {};
+    }
+    for (Agent& a : s.agents)
+        a.running = state == State::Working;
+    return s;
 }
 
 std::string where(const Look& l, int n) { return std::string(l.id) + " with " + std::to_string(n); }
@@ -270,6 +297,54 @@ TEST(theSameSceneGivesTheSamePicture)
                                   return std::equal(&x.o.x, &x.o.x + sizeof(Inst) / 4, &y.o.x);
                               }),
                    look->id);
+    }
+}
+
+// Only light: everything stays in its place and says the same.
+TEST(dimmingMovesNothing)
+{
+    check::PlainGlyphs glyphs;
+    for (const Look* look : lookedAt()) {
+        const Scene  s = check::madeUp(9);
+        const Layout l = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
+        Shot         lit, dim;
+        drawInto(lit, *look, s, l, check::kSceneNow, 3, glyphs);
+        drawInto(dim, *look, s, l, check::kSceneNow, 3, glyphs, 1);
+        CHECK_NOTE(lit.g.drawn.size() == dim.g.drawn.size(), look->id);
+        CHECK_NOTE(checkClaims(dim.g, dim.style, kW, kH, 1).problems.empty(), look->id);
+        CHECK_NOTE(lit.g.inst.size() == dim.g.inst.size(), look->id);
+        if (lit.g.inst.size() != dim.g.inst.size())
+            continue;
+        std::size_t moved = 0, brighter = 0;
+        for (std::size_t i = 0; i < lit.g.inst.size(); ++i) {
+            const Inst &a = lit.g.inst[i], &b = dim.g.inst[i];
+            moved += a.o.x != b.o.x || a.o.y != b.o.y || a.o.z != b.o.z || a.u.x != b.u.x || a.v.y != b.v.y;
+            brighter += b.col.r > a.col.r + .001f || b.col.g > a.col.g + .001f || b.col.b > a.col.b + .001f;
+        }
+        CHECK_NOTE(moved == 0, std::string(look->id) + " moves " + std::to_string(moved));
+        CHECK_NOTE(brighter == 0, std::string(look->id) + " has brighter " + std::to_string(brighter));
+    }
+}
+
+TEST(dimmingKeepsWorkAndRedAndLowersTheRest)
+{
+    check::PlainGlyphs glyphs;
+    for (const Look* look : lookedAt()) {
+        const auto left = [&](State state) {
+            const Scene  s = allIn(state, 5);
+            const Layout l = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
+            Shot         dim;
+            drawInto(dim, *look, s, l, check::kSceneNow, 3, glyphs, 1);
+            CHECK_NOTE(dim.g.drawn.size() >= 5, look->id);
+            return lettering(dim);
+        };
+        const double works = left(State::Working), waits = left(State::NeedsYou), rests = left(State::Idle),
+                     awaits = left(State::Awaiting);
+        std::printf("  %s keeps %.2f working, %.2f waiting, %.2f idle, %.2f awaiting\n", look->id, works, waits,
+                    rests, awaits);
+        CHECK_NOTE(works > .9, look->id);
+        CHECK_NOTE(waits > rests + .15 && waits < works, look->id);
+        CHECK_NOTE(rests < .3 && awaits < .3, look->id);
     }
 }
 

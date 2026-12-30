@@ -70,8 +70,8 @@ float3 waterAt(float2 q, float shore)
 
 float4 psBackground(Full i) : SV_Target
 {
-    // The sky is far away: it turns with the camera and does not move with it.
-    float2 p = (i.uv - 0.5) * view - rot.zw;
+    // The sky is behind the farthest range: it goes the same way, a little further.
+    float2 p = (i.uv - 0.5) * view - rot.zw * 0.35;
     p        = shockSourceFlat(p, 0.4);
     float2 q = (p - float2(rot.y, -rot.x) * dist) / view.y;
 
