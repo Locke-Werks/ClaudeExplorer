@@ -1204,13 +1204,15 @@ void packet(Canvas& g, const Tunnel& u, const Lane& l, float s, float width, Col
 void hoops(Canvas& g, const Tunnel& u, const std::vector<Front>& fronts, double t)
 {
     // Even steps of depth, from the far end to behind the viewer's shoulder. They drift
-    // away with everything else.
+    // away with everything else. They are quiet, the fronts on them are not.
+    const float   quiet = g.level;
+    const AtLevel level(g, 1);
     const auto  on     = static_cast<float>(std::fmod(t * .9, 1.0));
     const auto& angles = cornerAngles();
     for (int k = 34; k >= -3; --k) {
         const float z = (static_cast<float>(k) + on) * .22f, s = 1 / (1 + z), deep = deepOf(s);
         const float ends  = (k == 34 ? 1 - on : 1.f) * (k == -3 ? on : 1.f);
-        const float light = .10f * std::min(1.f, s * 1.8f) * ends;
+        const float light = .10f * std::min(1.f, s * 1.8f) * ends * quiet;
         const auto  lit   = [&](float a) {
             return light + (fronts.empty() || s > 1 ? 0 : .9f * ends * lightOf(fronts, a, deep));
         };
@@ -1698,6 +1700,7 @@ void plate(Frame& f, const Tunnel& u, const Lane& l, const Drawable& d)
     const Col   c    = own ? mix(kLilac, kRed, l.red) : lightOf(d.kind);
     float       i    = runs(f, d) ? .9f : .40f + .50f * l.awake;
     i += (own ? .9f * l.red + 2.2f * l.kick + 2.5f * l.m.struck : 0);
+    const AtLevel level(f.g, own ? f.level(d.session) : d.level);
     f.g.line(e.a, e.b, 4, 4, c * (i * d.presence));
 }
 
@@ -1789,6 +1792,7 @@ void callsNow(Frame& f, const Tunnel& u, const Lane& l, int session, const std::
     for (const Beat& b : all) {
         if (b.session != session)
             continue;
+        const AtLevel level(g, callLevel(f, session, b.age));
         if (b.kind == EventKind::ResultArrives && b.age < .42f) {
             const V3    mid  = octagon((l.from + l.to) / 2, u.Rx, u.Ry);
             const float t    = b.age / .42f, s0 = tornAway(1 - t, 1.7f);
@@ -1956,6 +1960,8 @@ void splinter(Frame& f, const Tunnel& u, const Lane& l, const Drawable& d, const
     if (!b || b->age > 3)
         return;
     Canvas&     g    = f.g;
+    // It happens right now, also when the plate it leaves is quiet already.
+    const AtLevel level(g, 1);
     const Edge  goal = litEdge(u, *d.place), home = parent ? litEdge(u, *parent) : Edge{};
     const V3    lane = parent ? home.middle() : dockOf(u, l);
     const V3    down = goal.b - goal.a;
@@ -2029,6 +2035,7 @@ void wind(Canvas& g, const Tunnel& u)
 // From what started it to a panel, with the pulse of a subagent's call.
 void link(Frame& f, const Tunnel& u, const Lane& l, const Drawable& d, const Place& from)
 {
+    const AtLevel level(f.g, d.level);
     const Track way = linkPath(u, from, *d.place);
     const float i   = (runs(f, d) ? .55f : .22f) * d.presence;
     for (std::size_t k = 1; k < way.n; ++k)
@@ -2040,6 +2047,7 @@ void link(Frame& f, const Tunnel& u, const Lane& l, const Drawable& d, const Pla
     if (age >= 260)
         return;
     // From the subagent back to where it was started, and there the call strikes.
+    const AtLevel pulse(f.g, callLevel(f, d.session, static_cast<float>(age) / 1000));
     constexpr int kSteps = 8;
     const float   t = ease(static_cast<float>(age) / 260.f), tail = std::max(0.f, t - .5f);
     const float   on = d.presence * l.there * ease((1 - t) * 5);
@@ -2111,10 +2119,13 @@ void messages(Frame& f, const Tunnel& u, const std::vector<Lane>& lanes, const s
         const FlightTime time = flightTime(q.age);
         // It is only as long as the message has come.
         const float come = q.flies ? time.head : 1;
-        if (come > 0)
+        if (come > 0) {
+            const AtLevel trace(g, flightLevel(f, q));
             stroke(g, c, 40, w * .5f, w * .5f, kRose * (.05f * hour + .55f * warm * warm), there, there, 0, come);
+        }
         if (!q.flies)
             continue;
+        const AtLevel level(g, 1);
 
         const float room = roomOf(all, m.key) * there, h = time.head;
         const V3    from = c.at(0), at = c.at(1);
@@ -2166,7 +2177,7 @@ void messages(Frame& f, const Tunnel& u, const std::vector<Lane>& lanes, const s
         if (time.landed < 0) {
             g.glow(c.at(h), w * 20, hot * (.55f * bright), 3.5f);
             g.glow(c.at(h), w * 5, hot * (1.6f * bright), 2);
-            g.lights.push_back({c.at(h) * f.layout.scale, 430 * u.px * f.layout.scale, mix(kRose, kLilac, .6f) * (.10f * bright)});
+            g.light(c.at(h) * f.layout.scale, 430 * u.px * f.layout.scale, mix(kRose, kLilac, .6f) * (.10f * bright));
         }
         Emitter e;
         e.at       = c.at(h);
@@ -2320,7 +2331,8 @@ std::vector<Front> impacts(Frame& f, const Tunnel& u, std::vector<Lane>& lanes, 
         }
 
     put(1, u.farX * K, u.farY * K, u.midX * K, u.midY * K);
-    put(2, f.layout.W / kWide, static_cast<float>(fronts.size()), static_cast<float>(bolts), 0);
+    // Fronts keep all of their light on the wall, however quiet that is.
+    put(2, f.layout.W / kWide, static_cast<float>(fronts.size()), static_cast<float>(bolts), f.inBackground(1));
     for (std::size_t i = 0; i < fronts.size(); ++i)
         put(kFrontAt + static_cast<int>(i), fronts[i].angle, fronts[i].deep, fronts[i].run, .55f * fronts[i].power);
     f.style.user[3] = hush;
@@ -2364,7 +2376,8 @@ void draw(Frame& f)
         const Lane& l = lanes[i];
         if (!l.s)
             continue;
-        const Key key = l.s->key;
+        const Key     key = l.s->key;
+        const AtLevel level(g, f.level(static_cast<int>(i)));
         if (l.there > .004f) {
             const float heat = heatOf(f, *l.s);
             laneFloor(g, u, l, heat);
@@ -2375,8 +2388,8 @@ void draw(Frame& f)
             redPulse(f, u, l, key);
             contextBar(g, u, l);
             const float loud = .03f * l.kick + .05f * l.m.struck;
-            g.lights.push_back({laneAt(u, l, l.m.head) * f.layout.scale, 380 * u.px * f.layout.scale,
-                                mix(kUv * (.010f + .025f * heat + loud), kRed * .014f, l.red) * l.there});
+            g.light(laneAt(u, l, l.m.head) * f.layout.scale, 380 * u.px * f.layout.scale,
+                    mix(kUv * (.010f + .025f * heat + loud), kRed * .014f, l.red) * l.there);
         }
         lifeOf(f, u, l, key);
     }
@@ -2401,8 +2414,10 @@ void draw(Frame& f)
     for (const Drawable& d : panels)
         plate(f, u, lanes[static_cast<std::size_t>(d.session)], d);
     for (const Lane& l : lanes)
-        if (l.s && l.there > .004f)
+        if (l.s && l.there > .004f) {
+            const AtLevel level(g, f.level(static_cast<int>(&l - lanes.data())));
             label(f, u, l);
+        }
     for (const Drawable& d : panels)
         if (d.kind == PanelKind::Agent) {
             const Place* parent = d.agent >= 0 ? f.layout.panel(f.scene.agents[static_cast<std::size_t>(d.agent)].key) : nullptr;

@@ -17,6 +17,7 @@
 #include <deque>
 
 #include "kPsAdd.h"
+#include "kPsDim.h"
 #include "kPsDown.h"
 #include "kPsFinal.h"
 #include "kPsHaze.h"
@@ -75,7 +76,7 @@ struct Constants {
     int   nShafts;
     float trailShift[2];
     int   nShocks;
-    float unused;
+    float ambient;
     F4    shockAt[kShocks];
     F4    shockRing[kShocks];
     F4    shockEye[kShocks];
@@ -366,7 +367,7 @@ private:
 
     ComPtr<ID3D11VertexShader> vsFull_, vsInst_, vsParticle_;
     ComPtr<ID3D11PixelShader>  psHaze_, psInst_, psParticle_, psDown_, psUp_, psUpAdd_, psShafts_,
-        psTrailOld_, psAdd_, psFinal_;
+        psTrailOld_, psAdd_, psDim_, psFinal_;
     ComPtr<ID3D11InputLayout>     layoutInst_, layoutParticle_;
     ComPtr<ID3D11BlendState>      over_, add_, most_;
     ComPtr<ID3D11SamplerState>    textSampler_, linearSampler_;
@@ -444,7 +445,7 @@ bool RendererD3D11::init(std::shared_ptr<FontSet> fonts, IDXGIAdapter* adapter, 
         !ps(kPsHaze, psHaze_) || !ps(kPsInst, psInst_) || !ps(kPsParticle, psParticle_) ||
         !ps(kPsDown, psDown_) || !ps(kPsUp, psUp_) || !ps(kPsUpAdd, psUpAdd_) ||
         !ps(kPsShafts, psShafts_) || !ps(kPsTrailOld, psTrailOld_) || !ps(kPsAdd, psAdd_) ||
-        !ps(kPsFinal, psFinal_))
+        !ps(kPsDim, psDim_) || !ps(kPsFinal, psFinal_))
         return false;
 
     // SV_InstanceID does not know where a draw starts. So each draw gets one number:
@@ -686,6 +687,7 @@ void RendererD3D11::fillConstants(const Picture& p, const Output& o, ID3D11Rende
     k.aberration = finite(s.aberration, 0);
     k.vignette   = finite(s.vignette, 0);
     k.scan       = finite(s.scan, 0);
+    k.ambient    = std::clamp(finite(s.ambient, 1), 0.01f, 1.f);
     for (std::size_t i = 0; i < std::size(k.user); ++i)
         k.user[i] = finite(s.user[i], 0);
 
@@ -694,6 +696,7 @@ void RendererD3D11::fillConstants(const Picture& p, const Output& o, ID3D11Rende
         k.bloom *= static_cast<float>(kBloomSteps) / (kBloomSteps - 1);
     k.particleStep = detail_ == Detail::Full ? 1 : 2;
 
+    std::array<float, kLights> levels{};
     for (const Light& l : p.canvas.lights) {
         if (k.nLights == kLights)
             break;
@@ -703,6 +706,9 @@ void RendererD3D11::fillConstants(const Picture& p, const Output& o, ID3D11Rende
         const V3    at     = onScreen(k, l.p);
         k.lpos[k.nLights]  = {at.x, at.y, r * at.z, 0};
         k.lcol[k.nLights]  = finite(l.c);
+        if (k.ambient < 1)
+            k.lcol[k.nLights] = k.lcol[k.nLights] * (1 / k.ambient);
+        levels[static_cast<std::size_t>(k.nLights)] = k.ambient / std::clamp(finite(l.level, 1), 0.01f, 1.f);
         k.lat[k.nLights++] = {l.p.x, l.p.y, l.p.z, r};
     }
 
@@ -726,7 +732,9 @@ void RendererD3D11::fillConstants(const Picture& p, const Output& o, ID3D11Rende
         std::array<std::pair<float, int>, kLights> bright{};
         for (int i = 0; i < k.nLights; ++i) {
             const Col& c                      = k.lcol[i];
-            bright[static_cast<std::size_t>(i)] = {std::max({c.r, c.g, c.b}) * k.lpos[i].z, i};
+            // As bright as it is without dimming, or the others would gain what it loses.
+            bright[static_cast<std::size_t>(i)] = {
+                std::max({c.r, c.g, c.b}) * k.lpos[i].z * levels[static_cast<std::size_t>(i)], i};
         }
         const auto end = bright.begin() + k.nLights;
         k.nShafts      = std::min(k.nLights, kShafts);
@@ -739,7 +747,7 @@ void RendererD3D11::fillConstants(const Picture& p, const Output& o, ID3D11Rende
             const auto& b = bright[static_cast<std::size_t>(i)];
             const F4&   l = k.lpos[b.second];
             k.shaft[i]    = {l.x / k.view[0] + 0.5f, l.y / k.view[1] + 0.5f, l.z / k.view[1],
-                             b.first / best};
+                             b.first / best * (k.ambient / levels[static_cast<std::size_t>(b.second)])};
         }
     }
 
@@ -1002,6 +1010,11 @@ bool RendererD3D11::draw(const Picture& p, const Output& o, ID3D11RenderTargetVi
     } else {
         full(background, look);
         full(s->scene, psUp_.Get(), background.view.Get());
+    }
+    if (k_.ambient < 1) {
+        c->OMSetBlendState(over_.Get(), nullptr, ~0u);
+        full(s->scene, psDim_.Get(), nullptr);
+        c->OMSetBlendState(nullptr, nullptr, ~0u);
     }
     timer_.mark(c, Timer::Background);
 

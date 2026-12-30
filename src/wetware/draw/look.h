@@ -114,6 +114,41 @@ struct Frame {
     double        t   = 0;  // s, runs evenly, for drift
     float         W = 0, H = 0;   // of the picture in look units: pixels / layout.scale
     Style&        style;
+
+    // For "dim what is quiet", from dimQuiet(). Everything is drawn at `quiet` until a
+    // look says with AtLevel that it belongs to a session or a message. Without
+    // dimming all levels are 1.
+    struct Level {
+        float body = 1, panels = 1;
+    };
+    float              quiet = 1;
+    std::vector<Level> levels = {};   // by session, empty when nothing is dimmed
+
+    float level(int session) const { return of(session).body; }
+    float panelLevel(int session) const { return of(session).panels; }
+    // For the light of a session in a look's own background shader, whose picture is
+    // dimmed as a whole: a factor that brings it to `level`.
+    float inBackground(float level) const { return level / quiet; }
+
+private:
+    Level of(int i) const
+    {
+        const auto k = static_cast<std::size_t>(i);
+        return levels.empty() ? Level{} : i >= 0 && k < levels.size() ? levels[k] : Level{quiet, quiet};
+    }
+};
+
+// Everything that is drawn while it lives has this level.
+class AtLevel {
+public:
+    AtLevel(Canvas& g, float level) : g_(g), before_(g.level) { g.level = level; }
+    ~AtLevel() { g_.level = before_; }
+    AtLevel(const AtLevel&)            = delete;
+    AtLevel& operator=(const AtLevel&) = delete;
+
+private:
+    Canvas& g_;
+    float   before_;
 };
 
 struct Look {

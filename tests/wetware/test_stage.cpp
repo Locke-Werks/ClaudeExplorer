@@ -154,6 +154,59 @@ TEST(looksFadeOutAndIn)
     CHECK(out.look == &kTwo && out.fade == 1);
 }
 
+TEST(dimmingFadesInAndOut)
+{
+    check::PlainGlyphs m;
+    Stage              s(m);
+    Canvas             g;
+    Stage::Shown       out;
+    Scene              scene = plain(1);
+    scene.sessions[0].state = scene.sessions[0].before = State::Idle;
+    s.setLook(kOne);
+    s.setSize(kW, kH, 1);
+    s.setScene(share(scene));
+    const auto light = [&](std::int64_t at) {
+        s.draw(g, m, at, 0, out);
+        // kOne draws at the level it finds, so it is as quiet as the background.
+        CHECK(std::fabs(g.inst.front().col.r - out.style.ambient) < .001f);
+        return out.style.ambient;
+    };
+    CHECK(light(kNow) == 1);
+    s.setDim(true);
+    CHECK(light(kNow + 10) > .98f);
+    CHECK(s.moving(kNow + 10));
+
+    // On, off again on the way, and on: never a jump.
+    float before = 1;
+    for (int ms = 20; ms <= 4000; ms += 20) {
+        if (ms == 600 || ms == 1000)
+            s.setDim(ms == 1000);
+        const float now = light(kNow + ms);
+        CHECK_NOTE(std::fabs(now - before) < .06f, std::to_string(ms));
+        before = now;
+    }
+    CHECK(before < .4f && !s.moving(kNow + 4000));
+    s.setDim(false);
+    light(kNow + 4010);
+    CHECK(light(kNow + 4010 + Stage::kDimMs) == 1);
+}
+
+TEST(aWallpaperThatStartsDimmedDoesNotFade)
+{
+    check::PlainGlyphs m;
+    Stage              s(m);
+    Canvas             g;
+    Stage::Shown       out;
+    s.setDim(true);
+    s.setLook(kOne);
+    s.setSize(kW, kH, 1);
+    s.setScene(share(plain(1)));
+    s.draw(g, m, kNow, 0, out);
+    const float first = out.style.ambient;
+    s.draw(g, m, kNow + 5000, 0, out);
+    CHECK(first < .4f && first == out.style.ambient);
+}
+
 TEST(goingBackInTheMiddleOfASwitchDoesNotJump)
 {
     check::PlainGlyphs m;

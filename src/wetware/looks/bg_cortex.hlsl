@@ -125,7 +125,8 @@ float4 psBackground(Full i) : SV_Target
         thru *= exp(-dens * dz / 1100);
     }
 
-    // Steady light bends towards a ceiling far below white.
+    // Steady light bends towards a ceiling far below white. When the picture is dimmed
+    // after this, the ceiling is for what will be left, or a working cell would lose light.
     float lum = dot(sum, 0.34);
-    return float4(sum * (lum / (lum + 0.014)) / (1 + 5.0 * lum), 1);
+    return float4(sum * (lum / (lum + 0.014)) / (1 + 5.0 * lum * ambient), 1);
 }

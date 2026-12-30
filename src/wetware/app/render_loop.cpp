@@ -97,6 +97,15 @@ void RenderLoop::setOnly30(bool on)
     SetEvent(wake_);
 }
 
+void RenderLoop::setDim(bool on)
+{
+    {
+        const std::lock_guard hold(mutex_);
+        mail_.dim = on;
+    }
+    SetEvent(wake_);
+}
+
 void RenderLoop::setVisible(std::vector<std::wstring> monitorIds)
 {
     {
@@ -130,6 +139,7 @@ bool RenderLoop::take()
         m.scene      = std::move(mail_.scene);
         m.look       = std::exchange(mail_.look, nullptr);
         m.only30     = mail_.only30;
+        m.dim        = mail_.dim;
         m.surfaces   = std::exchange(mail_.surfaces, false);
         m.visibility = std::exchange(mail_.visibility, false);
         if (m.visibility)
@@ -140,6 +150,9 @@ bool RenderLoop::take()
         return false;
 
     only30_ = m.only30;
+    dim_    = m.dim;
+    for (const auto& v : views_)
+        v->stage->setDim(dim_);
     if (m.scene) {
         scene_ = std::move(m.scene);
         for (const auto& v : views_)
@@ -178,6 +191,7 @@ void RenderLoop::matchSurfaces()
             v->stage   = std::make_unique<Stage>(*fonts_, &worker_);
             v->id      = nextId_++;
             v->stage->setLook(*look_);
+            v->stage->setDim(dim_);
             if (scene_)
                 v->stage->setScene(scene_);
             views_.push_back(std::move(v));
@@ -247,6 +261,7 @@ void RenderLoop::warmUp(Renderer& r, const Monitor& m)
     Style style;
     style.trail  = .5f;
     style.shafts = 1;
+    style.ambient = .5f;
 
     Canvas g;
     g.begin(r.beginGlyphs(), 1, style.dist);

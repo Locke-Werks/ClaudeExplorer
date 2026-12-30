@@ -7,6 +7,7 @@ wet_library(wet_draw
         layout.cpp
         motion.cpp
         panels.cpp
+        quiet.cpp
         words.cpp
     LINK wet_scene
 )

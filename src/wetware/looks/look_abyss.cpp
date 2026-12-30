@@ -1872,6 +1872,7 @@ void tether(Frame& f, const std::vector<Beat>& all, const Medusa& m, const Drawa
     const bool  going = d.kind == PanelKind::Agent || d.kind == PanelKind::Work;
     const float e     = there * (std::min(m.light, 1.f) + (going ? .45f * m.wait * m.there : 0));
     const int   parts = std::clamp(static_cast<int>(len(c.d - c.a) * f.layout.scale / 22), 14, 40);
+    const AtLevel level(f.g, d.level);
     stroke(f.g, c, parts, 2 * view, 1.2f * view, k * (.55f * e), 1, .7f, 0, there);
     stroke(f.g, c, parts / 2, 12 * view, 8 * view, k * (.045f * e), 1, .6f, 0, there);
 
@@ -1882,6 +1883,8 @@ void tether(Frame& f, const std::vector<Beat>& all, const Medusa& m, const Drawa
         if ((!call && !answer) || b.age > .6f || b.session != d.session)
             continue;
         const float power = there * b.room * (.5f + .5f * b.flash);
+        // It is new, however quiet the cord is.
+        const AtLevel fresh(f.g, callLevel(f, d.session, b.age));
         if (d.kind == PanelKind::Work && b.subject == d.place->key)
             runner(f.g, c, b.age / (call ? .22f : .40f), k, power * (call ? 1.f : .8f), answer, view);
         else if (d.kind == PanelKind::Agent && b.agent == d.index)
@@ -1911,6 +1914,7 @@ void plate(Frame& f, const Medusa& m, const Drawable& d, const Pose& q)
     const float on = k.bright * d.presence;
     if (on < .004f)
         return;
+    const AtLevel level(g, d.level);
     g.glow(q.p, w * .72f, c * (.045f * on), 1.8f, h / w * 1.2f);
     panel(f, d, q.p, q.ux, q.uy, k);
 
@@ -1978,6 +1982,7 @@ void sharedLines(Frame& f, const std::vector<Medusa>& all, float view, float dis
             continue;
         const float there = std::min(a.there, b.there);
         const Col   k     = (x.sameFile ? kConflict : kPearl * .25f) * there;
+        const AtLevel level(f.g, std::max(f.level(x.a), f.level(x.b)));
         const V3    p = heartOf(a, dist), q = heartOf(b, dist), sag{0, 150 * view, 0};
         const Curve c{p, mix(p, q, .3f) + sag, mix(p, q, .7f) + sag, q};
         for (int i = 0; i < kDashes; ++i) {
@@ -2022,6 +2027,7 @@ void sharedNames(Frame& f, const std::vector<Medusa>& all, float view)
                 continue;
             const float there = std::min(a.there, b.there);
             const Col   k     = (x.sameFile ? kConflict * 1.1f : kPearl * .4f) * there;
+            const AtLevel level(f.g, std::max(f.level(x.a), f.level(x.b)));
             f.g.claim(m, kX, kY, w, 11);
             f.g.glow(m, w * 1.5f, {0, 0, 0, .8f * there}, .8f, .22f);
             f.g.text(Font::Mono, 15, m + V3{6 - w, 5, 0}, kX, kY, k, x.name, 260);
@@ -2130,6 +2136,7 @@ void messages(Frame& f, const std::vector<Beat>& beats_, const std::vector<Medus
         const float      room = roomOf(beats_, key) * std::min(a.there, b.there);
         const Curve      c    = path(m);
         const FlightTime t    = flightTime(m.age);
+        const AtLevel    level(f.g, 1);
         wake(f.g, c, m.age, room, view);
 
         if (t.launch >= 0 && t.landed < 0) {
@@ -2151,7 +2158,7 @@ void messages(Frame& f, const std::vector<Beat>& beats_, const std::vector<Medus
             e.colorEnd = kLilac * .2f;
             e.seed     = key + 31;
             f.g.emit(e);
-            f.g.lights.push_back({c.at(t.head) * K, 150 * view * K, mix(kCoral, kPearl, .3f) * (.55f * room)});
+            f.g.light(c.at(t.head) * K, 150 * view * K, mix(kCoral, kPearl, .3f) * (.55f * room));
         }
         if (t.landed >= 0 && t.landed < 3) {
             // Plankton all around lights up as the blow passes, near first.
@@ -2295,6 +2302,7 @@ void callsOf(Frame& f, const std::vector<Beat>& beats_, const Medusa& m, int ind
         const float age = b->age - (b->agent >= 0 ? .20f : 0.f);
         if (age < 0)
             continue;
+        const AtLevel level(g, callLevel(f, index, age));
         std::int64_t made = b->atMs;
         if (!call)
             if (const Beat* c = newest(beats_, EventKind::CallStarts, index, b->subject))
@@ -2556,7 +2564,7 @@ void moments(Frame& f, const Medusa& m, const Clock& ck, float view, float dist)
 // What bg_abyss.hlsl needs to paint the bells. The rows are described there.
 constexpr std::size_t kMostBells = 40, kRowsOfBell = 3;
 
-void flesh(Frame& f, const Medusa& m, std::size_t row)
+void flesh(Frame& f, const Medusa& m, float level, std::size_t row)
 {
     const Bell& b    = m.bell[0];
     float*      u    = f.style.user + 4 * (1 + kRowsOfBell * row);
@@ -2568,9 +2576,12 @@ void flesh(Frame& f, const Medusa& m, std::size_t row)
             loud = l;
             most = &q;
         }
+    // No component is free, so the level shares one with the number below 1: it is the
+    // whole part, in steps of 1/128 above 1.
+    const float lift = std::round(128 * (f.inBackground(level) - 1));
     const float rows[4 * kRowsOfBell] = {lean, b.con, m.alarm.red, m.alarm.back, most ? most->h : 0,
                                          most ? most->v : 0, most ? most->age : 0, most ? most->power * m.there : 0,
-                                         m.charge, m.apart, m.shut, h01(m.key + 9)};
+                                         m.charge, m.apart, m.shut, h01(m.key + 9) + lift};
     std::copy(std::begin(rows), std::end(rows), u);
 }
 
@@ -2611,8 +2622,10 @@ void draw(Frame& f)
         l.p = deep(m.bell[0].c, m.z, dist) * K;
         l.r = m.R * near * K;
         l.c = m.calm * (m.light * m.beat * (.40f + m.work * (.22f + .30f * std::clamp(m.bell[0].con, 0.f, 1.f))));
-        g.lights.push_back(l);
-        flesh(f, m, bells++);
+        const float   level = f.level(static_cast<int>(i));
+        const AtLevel at(g, level);
+        g.light(l.p, l.r, l.c);
+        flesh(f, m, level, bells++);
     }
     f.style.user[0] = static_cast<float>(bells);
     f.style.user[1] = hush;
@@ -2666,9 +2679,10 @@ void draw(Frame& f)
             if (trips[i].born >= kHome && trips[i].born < kHome + 1.5f)
                 young[a].strikes.push_back({0, 1, trips[i].born - kHome, trips[i].room, -1});
             // It lights the water on its way.
+            const AtLevel level(g, panels[i].level);
             if (trips[i].at < 1 && trips[i].there > .05f)
-                g.lights.push_back({young[a].bell.c * K, 60 * view * K,
-                                    mix(kSea, kLilac, .6f) * (.5f * trips[i].there * trips[i].room)});
+                g.light(young[a].bell.c * K, 60 * view * K,
+                        mix(kSea, kLilac, .6f) * (.5f * trips[i].there * trips[i].room));
         }
 
     farWater(g, view);
@@ -2698,6 +2712,7 @@ void draw(Frame& f)
     constexpr float kMostBeads = 4000;
     const float     share      = std::min(1.f, kMostBeads / std::max<std::size_t>(calls, 1));
     for (const Medusa* m : order) {
+        const AtLevel level(g, f.level(static_cast<int>(m - all.data())));
         moments(f, *m, ck, view, dist);
         if (m->there > .004f)
             drawMedusa(f, *m, ck, view, share);
@@ -2708,14 +2723,18 @@ void draw(Frame& f)
     messages(f, events, all, ways, view, dist);
 
     for (std::size_t i = 0; i < young.size(); ++i)
-        if (young[i].here && young[i].there > .004f)
+        if (young[i].here && young[i].there > .004f) {
+            const AtLevel level(g, agentLevel(f, static_cast<int>(i)));
             drawYoung(f, young[i], static_cast<int>(i), ck, view);
+        }
     nearWater(g, view);
     for (std::size_t i = 0; i < panels.size(); ++i)
         plate(f, all[static_cast<std::size_t>(panels[i].session)], panels[i], poses[i]);
     for (const Medusa& m : all)
-        if (m.s)
+        if (m.s) {
+            const AtLevel level(g, f.level(static_cast<int>(&m - all.data())));
             label(f, m);
+        }
     sharedNames(f, all, view);
 
     stream(f, mix(kSea, kPearl, .25f), Col{.60f, .76f, .82f} * .85f);

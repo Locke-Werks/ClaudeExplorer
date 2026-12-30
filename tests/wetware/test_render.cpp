@@ -759,6 +759,47 @@ TEST(shaftsComeFromTheLights)
     checkQuiet();
 }
 
+TEST(aDimmedBackgroundKeepsTheLightThatFallsOnIt)
+{
+    Setup s;
+    s.w = 735, s.h = 462;
+    const auto one = [&](float ambient, float level, bool own) {
+        Canvas g;
+        begin(g);
+        g.level         = level;
+        s.style.haze0   = own ? Col{.03f, .03f, .03f} : Col{};
+        s.style.ambient = ambient;
+        if (!own)
+            g.light({-150, 0, 0}, 80, {.3f, .3f, .3f});
+        return shoot(g, s);
+    };
+    CHECK(one(.2f, 1, true).all() < one(1, 1, true).all() / 2);
+    CHECK(biggestDifference(one(.2f, 1, false), one(1, 1, false)) <= 2);
+    CHECK(one(.2f, .2f, false).all() < one(1, 1, false).all() / 2);
+    checkQuiet();
+}
+
+TEST(aDimmedLightMakesNoOtherShaftBrighter)
+{
+    Setup s;
+    s.style.density = 0;
+    s.style.shafts  = 1;
+    const auto one  = [&](float level) {
+        Canvas g;
+        begin(g);
+        g.level = level;
+        g.light({-100, 0, 0}, 60, {1, 1, 1});
+        g.level = 1;
+        g.light({60, 0, 0}, 60, {.2f, .2f, .2f});
+        block(g, {90, 0, 0}, 12, {6, 6, 6});
+        s.style.ambient = level;
+        return shoot(g, s).sum(110, -10, 150, 10);
+    };
+    CHECK(one(1) > 0);
+    CHECK(one(.2f) <= one(1));
+    checkQuiet();
+}
+
 TEST(trailsFadeByTimeAndNotByFrames)
 {
     const auto run = [](int fps, bool stay) {

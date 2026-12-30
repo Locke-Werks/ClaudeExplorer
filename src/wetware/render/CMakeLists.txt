@@ -45,4 +45,5 @@ wet_compile_shader(wet_render "${_dir}/passes.hlsl"    psUpAdd    ps_5_0 kPsUpAd
 wet_compile_shader(wet_render "${_dir}/passes.hlsl"    psShafts   ps_5_0 kPsShafts)
 wet_compile_shader(wet_render "${_dir}/passes.hlsl"    psTrailOld ps_5_0 kPsTrailOld)
 wet_compile_shader(wet_render "${_dir}/passes.hlsl"    psAdd      ps_5_0 kPsAdd)
+wet_compile_shader(wet_render "${_dir}/passes.hlsl"    psDim      ps_5_0 kPsDim)
 wet_compile_shader(wet_render "${_dir}/final.hlsl"     psFinal    ps_5_0 kPsFinal)

@@ -5,7 +5,8 @@
 //   user[0]    half width and half height of the mouth in pixels, height of the stream
 //              at the top as a part of the picture, how much the air holds its breath
 //   user[1]    the bend: where the far end goes, and the sway halfway, in pixels
-//   user[2]    1 for a picture 2940 wide, number of fronts, number of bolts
+//   user[2]    1 for a picture 2940 wide, number of fronts, number of bolts, what the
+//              light of a front is multiplied by, 1 unless the background is dimmed
 //   user[3+i]  a front on the wall: its angle, its depth as -log(s), how far it has
 //              come, its strength
 //   user[7+i]  a bolt: its place in the scene, how hard it twists the air
@@ -101,8 +102,12 @@ float4 psBackground(Full i) : SV_Target
     float3 c = lerp(kViolet, kPlum, smoothstep(0.35, 0.7, haze)) *
                ((smoothstep(0.25, 0.85, haze) * 0.75 + 0.95 * shred) * (0.05 + 0.95 * deep) * 0.44);
     c += kViolet * ((lane_ + 0.9 * rush) * (0.18 + 0.82 * deep) * smoothstep(0.03, 0.2, s) * 0.55);
+    // Apart, so that nothing is rounded another way when it is not dimmed.
+    float3 more = (c * calm * 2.6 + float3(0.12, 0.04, 0.26) * (0.04 + 0.5 * shred + 0.5 * lane_)) *
+                  (front * (user[2].w - 1));
     c *= calm * (1 + 2.6 * front);
     c += float3(0.12, 0.04, 0.26) * (front * (0.04 + 0.5 * shred + 0.5 * lane_));
+    c += more;
     // The slanted faces catch a little less light.
     c *= 1 - 0.38 * corner;
     c += float3(0.20, 0.05, 0.62) * (exp(-s * 9.0) * 0.55);

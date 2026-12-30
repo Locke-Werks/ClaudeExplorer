@@ -48,7 +48,7 @@ struct Options {
     int          madeUp = -1, W = 2940, H = 1848, frames = 1, bench = 0;
     float        ui = 1;
     double       t = 0, step = 1.0 / 60;
-    bool         live = false, gpu = false, check = false, light = false, flicker = false, burst = false, past = false;
+    bool         live = false, gpu = false, check = false, light = false, flicker = false, burst = false, past = false, dim = false;
     double       liveSeconds = 3;
     int          arrival = -1, from = -1, to = -1;
 };
@@ -77,6 +77,7 @@ bool parse(int argc, wchar_t** argv, Options& o)
         else if (a == L"--flicker") o.flicker = true;
         else if (a == L"--burst") o.burst = true;
         else if (a == L"--past") o.past = true;
+        else if (a == L"--dim") o.dim = true;
         else if (a == L"--arrival") o.arrival = _wtoi(next().c_str());
         else if (a == L"--message") {
             if (swscanf_s(next().c_str(), L"%d,%d", &o.from, &o.to) != 2)
@@ -294,7 +295,7 @@ int wmain(int argc, wchar_t** argv)
     if (!parse(argc, argv, o)) {
         std::fprintf(stderr, "wetshot --look <id> (--made-up <n> | --scene <file> | --live) "
                              "[--size WxH] [--ui 1.5] [--t s] [--frames n --step s] [--gpu "
-                             "[--bench n]] [--check] [--light] [--flicker] --out <png>\n");
+                             "[--bench n]] [--check] [--light] [--flicker] [--dim] --out <png>\n");
         return 2;
     }
     const Look* look = findLook(o.look);
@@ -359,6 +360,7 @@ int wmain(int argc, wchar_t** argv)
 
     Stage stage(*fonts);
     stage.setLook(*look);
+    stage.setDim(o.dim);
     stage.setSize(static_cast<float>(o.W), static_cast<float>(o.H), o.ui);
     stage.setScene(scene);
 

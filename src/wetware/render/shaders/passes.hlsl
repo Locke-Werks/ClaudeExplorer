@@ -78,5 +78,8 @@ float4 psTrailOld(Full i) : SV_Target
     return float4(clamp(c * trailKeep - trailLoss, 0, 1000), 1);
 }
 
+// Leaves the background only a part of its light.
+float4 psDim(Full i) : SV_Target { return float4(0, 0, 0, 1 - ambient); }
+
 // Light on top of what is there.
 float4 psAdd(Full i) : SV_Target { return float4(src.SampleLevel(smpLin, i.uv, 0).rgb, 0); }

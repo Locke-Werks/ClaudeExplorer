@@ -131,6 +131,7 @@ std::vector<Drawable> drawables(const Frame& f)
         d.session  = session;
         d.agent    = agent;
         d.presence = std::min(presence(life, f.now), presence(owner, f.now));
+        d.level    = kind == PanelKind::Agent ? agentLevel(f, d.index) : f.panelLevel(session);
         out.push_back(d);
     };
 
@@ -161,6 +162,7 @@ void panel(Frame& f, const Drawable& d, V3 centre, V3 ux, V3 uy, const PanelInk&
     Canvas&          g  = f.g;
     const V3         tl = centre - ux * (p.w / 2) - uy * (p.h / 2);
     const bool       leaving = s.life.goneMs != 0 || d.presence < .5f;
+    const AtLevel    at(g, d.level);
 
     // A new line kicks the frame, and only that: a whole panel that lights up with
     // each line flickers when lines come fast.
@@ -261,6 +263,8 @@ void stream(Frame& f, Col tool, Col text)
             light *= sat((age - .05f) / .05f);
         // The last minute of its hour.
         light *= std::clamp((3'600'000 - (f.now - c.atMs)) / 60'000.f, 0.f, 1.f);
+        // The older lines are dark at the end already, so they lose less than the rest.
+        const AtLevel level(g, std::max(callLevel(f, -1, age), std::sqrt(f.quiet)));
 
         const V3 o = at + kY * (k == 0 ? 0 : (k - slide) * kLine);
         g.text(Font::Mono, kSize, o, kX, kY, text * (.55f * light), c.who, kWho);

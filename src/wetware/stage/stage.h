@@ -58,6 +58,7 @@ public:
     void setLook(const Look& look);
     void setScene(ScenePtr scene);
     void setSize(float W, float H, float ui);
+    void setDim(bool on);   // what is quiet, see dimQuiet()
 
     // Before the first frame after a pause: everything is where it belongs.
     void settle();
@@ -76,8 +77,11 @@ public:
 
     static constexpr std::int64_t kGlideMs  = 600;
     static constexpr std::int64_t kSwitchMs = 400;
+    static constexpr std::int64_t kDimMs    = 1200;
 
 private:
+    float dimAt(std::int64_t now) const;
+
     struct Answer {
         std::mutex                    lock;
         std::shared_ptr<const Layout> layout;
@@ -103,6 +107,9 @@ private:
     std::int64_t outMs_     = 0;   // when the old look started to fade
     std::int64_t inMs_      = 0;   // when the new one did
     std::int64_t now_       = 0;
+    bool         dim_       = false;
+    float        dimFrom_   = 0;   // how dim it was when that last changed
+    std::int64_t dimMs_     = 0;   // when that was, 0 when it is over
     bool         snap_      = true;
     std::shared_ptr<Answer> answer_ = std::make_shared<Answer>();
 };

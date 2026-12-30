@@ -99,7 +99,9 @@ run at the top.
 
 Everything else is in the tray icon. Its menu hides the wallpaper, picks the
 look, and can change the look by itself, every 30 minutes unless you set another
-interval. The settings window chooses the monitors, limits the frame rate to 30,
+interval. "Dim what is quiet" in the same menu lowers the light of everything but
+working sessions, new calls, messages in flight and sessions that wait for you.
+The settings window chooses the monitors, limits the frame rate to 30,
 changes the shortcut and starts Wetware with Windows.
 
 It stops drawing on a monitor whose desktop is covered by windows, and on all of

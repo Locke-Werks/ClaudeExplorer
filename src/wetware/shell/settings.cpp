@@ -156,6 +156,7 @@ Settings loadSettings(const std::wstring& file)
     readBool(o, "hidden", &s.hidden);
     readBool(o, "changeLooks", &s.changeLooks);
     readBool(o, "only30", &s.only30);
+    readBool(o, "dimQuiet", &s.dimQuiet);
     if (const auto minutes = readInt(o, "changeMinutes")) {
         s.changeMinutes = static_cast<int>(
             std::clamp<std::int64_t>(*minutes, kFewestMinutes, kMostMinutes));
@@ -196,6 +197,7 @@ bool saveSettings(const std::wstring& file, const Settings& s)
     put(&o, "changeLooks", json::makeBool(s.changeLooks));
     put(&o, "changeMinutes", json::makeInt(s.changeMinutes));
     put(&o, "only30", json::makeBool(s.only30));
+    put(&o, "dimQuiet", json::makeBool(s.dimQuiet));
 
     const json::Value* oldHide = o.find("hide");
     json::Value        hide    = oldHide && oldHide->type == json::Value::Type::Object

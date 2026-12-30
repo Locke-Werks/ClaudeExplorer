@@ -54,7 +54,8 @@ constexpr float kNearFirst = 1.250f, kNearMore = .030f;   // one over that of th
 constexpr float kColumnSway = 59, kInnerSway = 44, kSway = 68, kSlide = 31;
 
 constexpr std::size_t kMostRegions = 16, kMostRipples = 32;
-constexpr int kRegionAt = 8, kShareAt = 72, kDashAt = 76, kRippleAt = 80, kStrengthAt = 120;   // as in the shader
+constexpr int kRegionAt = 8, kShareAt = 72, kDashAt = 76, kRippleAt = 80, kStrengthAt = 120,   // as in the shader
+              kLevelAt = 121;
 
 float sq(float x) { return x * x; }
 
@@ -708,6 +709,7 @@ private:
         float          gold    = 0;   // a call that leaves its card
         float          struck  = 0;   // a message that reaches its card
         float          whip    = 0;
+        float          level   = 1;   // for AtLevel
         std::size_t    slot    = 0;   // in the shader
         Lead           lead;
     };
@@ -779,7 +781,7 @@ private:
     void light(V3 p, float r, Col c)
     {
         const float K = f_.layout.scale;
-        g_.lights.push_back({p * K, r * K, c});
+        g_.light(p * K, r * K, c);
     }
 
     Frame&       f_;
@@ -921,6 +923,7 @@ void Picture::moods()
         r.anchor = at(r.home.p + r.home.n * .012f);
         r.m      = moodOf(f_, static_cast<int>(i), beats_);
         r.share  = crowdLight(s.calls.size());
+        r.level  = f_.level(static_cast<int>(i));
 
         const float u = h01(s.key + 9);
         constexpr Col a{.42f, 1.0f, .10f}, b{.04f, 1.0f, .26f}, c{.30f, 1.0f, .48f};
@@ -1036,7 +1039,7 @@ void Picture::constants()
     };
     put(0, c_.x * K, c_.y * K, c_.z * K, S_ * K);
     put(1, yaw_, pitch_, tear_, tearSeed_);
-    put(kStrengthAt, strength_[0], strength_[1], 0, 0);
+    put(kStrengthAt, strength_[0], strength_[1], f_.inBackground(1), 0);
     put(2, floor_ * K, glow_, static_cast<float>(seeds_.size()), static_cast<float>(ripples_));
     const auto u = static_cast<float>(std::fmod(f_.t / 9.5, 1.0));
     put(3, -1.05f + 2.1f * u, .75f * ease(u * 8) * ease((1 - u) * 8), f_.layout.W / kWide, .9f + .25f * slow_);
@@ -1058,6 +1061,7 @@ void Picture::constants()
         put(row + 3, m.red, m.green, m.charge, m.flash + .55f * m.beat);
         user[static_cast<std::size_t>(4 * kShareAt) + r.slot] = r.share;
         user[static_cast<std::size_t>(4 * kDashAt) + r.slot]  = m.dashed;
+        user[static_cast<std::size_t>(4 * kLevelAt) + r.slot] = f_.inBackground(r.level);
     }
     f_.style.aberration += .012f * tear_;
 }
@@ -1072,9 +1076,11 @@ void Picture::air()
     light({c_.x, floor_ - S_ * .30f, 0}, 330 * u_, kPhosphor * (.085f * glow_));
     light(c_, S_ * .95f, kPhosphor * (.020f * (1 + .05f * work)));
     for (const Region& r : r_)
-        if (r.s && r.m.front > .3f && g_.lights.size() < 10)
+        if (r.s && r.m.front > .3f && g_.lights.size() < 10) {
+            const AtLevel level(g_, r.level);
             light(r.anchor - V3{0, 0, 90 * u_}, 300 * u_,
                   mix(r.now, kMint, .1f) * (.030f * r.m.energy * r.m.stutter + .018f * r.m.flash + .05f * r.m.beat));
+        }
 
     Emitter e;
     e.at      = V3{0, 0, 900} * u_;
@@ -1116,7 +1122,8 @@ void Picture::points()
     for (const Region& r : r_) {
         if (!r.s || r.m.front <= 0)
             continue;
-        const Mood& m = r.m;
+        const Mood&   m = r.m;
+        const AtLevel level(g_, r.level);
         // Hundreds of points of pale light over green folds add up to grey. The more there
         // are, the more they take the color of the region and leave the folds alone.
         const float crowd = std::min(1.f, 160.f / static_cast<float>(std::max<std::size_t>(r.s->calls.size(), 1)));
@@ -1207,6 +1214,7 @@ void Picture::leads()
         r.lead = {a, e, b, len(e - a), len(b - e)};
         if (m.lead <= 0)
             continue;
+        const AtLevel level(g_, r.level);
         const float k = (.26f + .34f * m.energy) * m.stutter + .22f * m.flash;
         run(r.lead, 0, m.lead, (1.8f + 1.4f * m.tint) * u_, r.now, k, k);
         if (m.lead < 1)
@@ -1297,6 +1305,7 @@ void Picture::threads()
         const float sink = e < 0 ? 0 : agent ? in3((e - .32f) / .63f) : sat(e / .5f);
         const float end  = rise * (1 - sink);
         const float vis  = owner * (d.kind == PanelKind::Tasks ? .35f : .7f);
+        const AtLevel level(g_, d.level);
         if (end > .01f)
             stroke(g_, c, 16, 1.6f * u_, 1.6f * u_, col * vis, .42f, .5f, 0, end);
         if (end > .05f)
@@ -1304,6 +1313,8 @@ void Picture::threads()
         if (!agent)
             continue;
 
+        // Its light on the way out and home is the session's: the panel is quiet by then.
+        const AtLevel moment(g_, regionOf(d.session).level);
         const float room = roomOr(left ? left : came) * owner;
         Emitter     q;
         q.along    = true;
@@ -1426,6 +1437,7 @@ void Picture::hits()
         const Region& r    = r_[h.region];
         const float   loud = b.room * (b.agent < 0 ? 1.f : .72f);
         const float   vis  = .25f + .75f * seen(h.spot.n);
+        const AtLevel level(g_, callLevel(f_, b.session, b.age));
 
         const Drawable* from = nullptr;
         for (const Drawable& d : panels_)
@@ -1599,6 +1611,7 @@ void Picture::compaction(const Region& r)
 {
     const float a = r.m.compact, room = r.m.compactRoom;
     const V3    p = r.anchor;
+    const AtLevel level(g_, r.level);
     // Held in one point, trembling.
     const float held = in3(a / .75f) * (1 - sat((a - 1.5f) / .3f));
     g_.glow(p + V3{std::sin(a * 90), std::cos(a * 77), 0} * (2 * held * u_), (12 + 14 * held) * u_,
@@ -1665,7 +1678,8 @@ void Picture::anchors()
     for (const Region& r : r_) {
         if (!r.s)
             continue;
-        const Mood& m = r.m;
+        const Mood&   m = r.m;
+        const AtLevel level(g_, r.level);
         if (m.born < 4)
             birth(r);
         if (m.gone >= 0)
@@ -1819,6 +1833,7 @@ void Picture::cards()
                        V3{-side * (5 * gold + 13 * struck + shake), 0, 30 * gold + 70 * struck} * u_;
         const V3       o      = mid - ux * (w / 2) - uy * hh;
         const float    bright = (.52f + .55f * m.energy) * m.stutter * pr + .35f * gold + .5f * struck;
+        const AtLevel  level(g_, r.level);
 
         g_.rect(mid, ux, uy, w / 2 * open, hh, 3, 0, r.now,
                 (.035f + .065f * m.tint + .06f * struck + .06f * std::min(1.f, m.beat) * m.tint) * pr, .90f * pr);
@@ -1924,6 +1939,7 @@ void Picture::draw()
     flights(f_, ink, [&](const Flight& q) { return path(q); });
     for (const Flight& q : flightsOf(f_))
         if (q.flies && regionOf(q.from).s && regionOf(q.to).s) {
+            const AtLevel level(g_, 1);
             breakOut(q);
             words(q);
         }

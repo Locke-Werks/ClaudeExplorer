@@ -692,6 +692,7 @@ struct Drawn {
     float          h     = 0;   // it opens from its header
     Col            ink;         // amber, or red when it needs the user
     float          bright = 1;
+    float          level = 1, panels = 1;   // for AtLevel: the chip, and the rows in it
 
     // Seconds since these began, below 0 for never.
     float born = -1, gone = -1, trip = -1, wake = -1, compact = -1, rest = -1;
@@ -767,6 +768,9 @@ Drawn drawnOf(const Frame& f, const std::vector<Beat>& all, int index)
     const float  since = static_cast<float>(std::min<std::int64_t>(
                             sinceSeen(f.scene, s.stateMs, f.now), 1'000'000'000)) / 1000;
     const auto last = [&](EventKind k) { return newest(all, k, index); };
+
+    c.level  = f.level(index);
+    c.panels = f.panelLevel(index);
 
     c.s     = &s;
     c.awake = level(f, s, [](State q) {
@@ -872,7 +876,8 @@ Drawn drawnOf(const Frame& f, const std::vector<Beat>& all, int index)
 }
 
 // The board takes light that starts at `at` and dies on its way. `even` is 0 when it
-// keeps to some of the ways and 1 when it takes all.
+// keeps to some of the ways and 1 when it takes all. The shader draws it, so it takes the
+// level of what is drawn now along.
 void front(Now& n, V3 at, float hw, float hh, float age, float range, float speed, float decay, Col c,
            float even, Key seed)
 {
@@ -889,7 +894,7 @@ void front(Now& n, V3 at, float hw, float hh, float age, float range, float spee
     q.tail  = 50 + .30f * q.reach;
     q.even  = even;
     q.seed  = h01(seed);
-    q.c     = c * k;
+    q.c     = c * k * n.f.inBackground(n.g.level);
     n.fronts.push_back(q);
 }
 
@@ -912,7 +917,7 @@ void drawnIn(Now& n, const Place& p, float u, float range, Col c, float even, Ke
     q.tail  = -(60 + 160 * (1 - u));
     q.even  = even;
     q.seed  = h01(seed);
-    q.c     = c * (sat(u * 5) * sat((1 - u) * 8));
+    q.c     = c * (sat(u * 5) * sat((1 - u) * 8)) * n.f.inBackground(n.g.level);
     n.fronts.push_back(q);
 }
 
@@ -1118,6 +1123,7 @@ void buses(Now& n)
     struct Bus {
         const Fly* oldest = nullptr;
         float      light  = 0;
+        float      level  = 0;
     };
     std::map<std::pair<int, int>, Bus> bus;
     for (const Fly& m : n.flies) {
@@ -1126,11 +1132,14 @@ void buses(Now& n)
         if (m.q.age > b.oldest->q.age)
             b.oldest = &m;
         b.light = std::max(b.light, std::sqrt(std::max(0.f, hour)));
+        b.level = std::max(b.level, flightLevel(n.f, m.q));
     }
-    for (const auto& [pair, b] : bus)
+    for (const auto& [pair, b] : bus) {
+        const AtLevel dim(n.g, b.level);
         for (int i = -2; i <= 2; ++i)
             run(n.g, b.oldest->way.shifted(i * 7.f), 0, b.oldest->head(), 1.5f, 1.5f,
                 kAmber * ((i ? .16f : .40f) * b.light * b.oldest->there));
+    }
 }
 
 // How far along the trace its first chip ends.
@@ -1233,10 +1242,14 @@ void messages(Now& n)
         // Warm where the light has been.
         const float left = std::max(0.f, 1 - m.q.old / static_cast<float>(kWarmMs));
         const float warm = left * left * m.there;
-        run(g, t, 0, head, 3, 3, kPale * (.9f * warm));
-        run(g, t, 0, head, 26, 26, kAmber * (.10f * warm));
+        {
+            const AtLevel dim(g, flightLevel(n.f, m.q));
+            run(g, t, 0, head, 3, 3, kPale * (.9f * warm));
+            run(g, t, 0, head, 26, 26, kAmber * (.10f * warm));
+        }
         if (!m.q.flies)
             continue;
+        const AtLevel full(g, 1);
 
         const float  k = m.room * m.there, L = std::max(t.length(), 1.f);
         const Drawn& a = n.chips[static_cast<std::size_t>(m.q.from)];
@@ -1255,7 +1268,7 @@ void messages(Now& n)
             run(g, t, std::max(0.f, head - .25f), head, 4, 46, kAmber * (.45f * k * go), 0, 1);
             g.glow(at, 90, kPale * (.8f * k * go), 3);
             const float px = n.f.layout.scale;
-            g.lights.push_back({(at + V3{0, 0, -40}) * px, 260 * n.f.layout.W / kWide, kPale * (.22f * k * go)});
+            g.light((at + V3{0, 0, -40}) * px, 260 * n.f.layout.W / kWide, kPale * (.22f * k * go));
         }
         // Sparks where it has to turn, and when it leaves.
         if (m.t.launch >= 0) {
@@ -1302,6 +1315,7 @@ void conflictTraces(Now& n)
         const Ends e = endsOf(n, x.a, x.b);
         if (e.there <= 0)
             continue;
+        const AtLevel dim(f.g, std::max(f.level(x.a), f.level(x.b)));
         const Trace t = route(f, *e.a, *e.b, laneOf(e.a->key, e.b->key) + (x.a < x.b ? 27.f : -27.f));
         const Col   c = (x.sameFile ? kConflict * 1.5f : kAmber * .34f) * e.there;
         const float w = x.sameFile ? 3.f : 1.6f;
@@ -1370,8 +1384,9 @@ void ground(Now& n, const Drawn& c)
     const V3     m  = chipMiddle(p);
     const float  k  = n.f.layout.scale, on = c.there * std::min(1.f, c.bright);
     const float  up = .5f * c.gold + 1.1f * c.struck + .5f * c.beat;
-    n.g.lights.push_back({(m + V3{0, 0, -30}) * k, 520 * n.f.layout.W / kWide,
-                          c.ink * ((.009f + .026f * c.awake) * (on + up * c.there))});
+    const AtLevel dim(n.g, c.level);
+    n.g.light((m + V3{0, 0, -30}) * k, 520 * n.f.layout.W / kWide,
+              c.ink * ((.009f + .026f * c.awake) * (on + up * c.there)));
     n.g.glow(m + V3{0, 0, 30}, std::max(p.w, p.h) * .75f,
              c.ink * ((.02f + .03f * c.awake) * on * (1 + .6f * up)), 2, p.h / p.w);
 }
@@ -1648,6 +1663,7 @@ void relays(Now& n)
         if (!c.s || c.text <= 0)
             continue;
         const Place& p = *c.place;
+        const AtLevel fresh(n.g, callLevel(n.f, b.session, b.age));
         const float  k = b.room * b.flash * c.text, per = around(p);
         const float  s = p.w + p.h + p.w * (.1f + .8f * h01(b.subject));   // along the lower edge
         const Col    hue = mix(kPale, c.ink, c.needs);
@@ -1786,6 +1802,7 @@ void terminal(Frame& f, const Drawn& c, const Place* rows)
     }
     if (!rows)
         return;
+    const AtLevel dim(g, c.panels);
     const int have = static_cast<int>(s.rows.size());
     const int n    = std::min(have, rows->rows);
     // A new row is typed, and those before it slide up.
@@ -1847,6 +1864,7 @@ void part(Now& n, const Drawn& c, const Drawable& d, float next, float top)
     const Place&   p = *d.place;
     const PanelInk i = inkFor(f, d);
     const float    a = d.presence;
+    const AtLevel  dim(g, d.level);
 
     // The rail comes from above and goes on to the next part.
     const V3  joint = partJoint(p), rail = railAt(p, joint.y);
@@ -1881,9 +1899,11 @@ void part(Now& n, const Drawn& c, const Drawable& d, float next, float top)
         lift += 26 * rattle * std::sin(t * (38 + 16 * own) + own * 9);
     }
     pose(g, from, partMiddle(p), {0, 0, lift}, .05f * rattle * (own - .5f), .06f * rattle * (h01(p.key + 1) - .5f));
-    if (jolt > .02f)
+    if (jolt > .02f) {
+        const AtLevel full(g, 1);   // a new call
         g.rect({p.x + p.w / 2, p.y + kSize.head / 2, kRise}, kX, kY, p.w / 2, kSize.head / 2, 2, 1.6f,
                kPale * (.9f * jolt * a), .20f, 0);
+    }
     if (d.kind != PanelKind::Agent)
         return;
 
@@ -1892,8 +1912,11 @@ void part(Now& n, const Drawn& c, const Drawable& d, float next, float top)
     const std::int64_t age =
         sinceSeen(f.scene, f.scene.agents[static_cast<std::size_t>(d.index)].lastCallMs, f.now);
     const float pulse = std::max(0.f, 1 - age / 900.f);
+    // Its calls have all of their light, also where the rest of it is dim.
+    const AtLevel lit(g, d.level + (1 - d.level) * pulse * pulse);
     g.glow(joint, 16 + 24 * pulse * pulse, kPale * ((.55f * i.bright + .7f * pulse * pulse) * a), 2.5f);
     if (age < 900) {
+        const AtLevel full(g, 1);
         const float u = ease(age / 900.f);
         const float y = joint.y + (top - joint.y) * u;
         g.line(railAt(p, std::min(joint.y, y + 60)), railAt(p, y), 1, 3.5f,
@@ -1940,6 +1963,7 @@ void results(Now& n, const Drawn& c, int session, const std::vector<Drawable>& p
         way.push_back({x, p.y + kHeader, 0});
         way.push_back({x, p.y, 0});
         way.push_back({x, p.y - 12, 10});
+        const AtLevel fresh(n.g, callLevel(n.f, session, b.age));
         const float u = ease(b.age / kRuns), k = b.room * c.text;
         if (b.age < kRuns)
             along(n.g, way, std::max(0.f, u - .30f), u, 4.5f, mix(kPale, kWhite, .4f) * (1.3f * k));
@@ -1961,6 +1985,7 @@ void carried(Now& n, const Drawn& c, const Drawable& d)
     if (!b || b->age > 3.5f || c.there < .5f)
         return;
 
+    const AtLevel fresh(g, callLevel(n.f, d.session, b->age));
     const float a = b->age, k = b->room, hh = kSize.head / 2;
     const float top = chip.y + kHeader / 2, place = p.y + hh;
     const float left = p.x + p.w / 2;
@@ -1993,7 +2018,7 @@ void carried(Now& n, const Drawn& c, const Drawable& d)
         for (int i = 0; i < 2; ++i)   // its two contacts
             g.line(at + V3{-p.w / 2 - 16, i ? 7.f : -7.f, 0}, at + V3{-p.w / 2, i ? 7.f : -7.f, 0}, 3, 3, kPale * light);
         g.glow(at + V3{-p.w / 2, 0, 0}, 60, kPale * (.5f * light * k), 2.6f);
-        g.lights.push_back({(at + V3{0, 0, -20}) * n.f.layout.scale, 300 * n.f.layout.W / kWide, kPale * (.07f * light * k)});
+        g.light((at + V3{0, 0, -20}) * n.f.layout.scale, 300 * n.f.layout.W / kWide, kPale * (.07f * light * k));
     }
     if (!back) {
         if (a < .22f)
@@ -2065,7 +2090,8 @@ void constants(Now& n)
         const Place& p   = *c.place;
         const V3     m   = chipMiddle(p);
         const int    row = kChipsAt + 3 * chips++;
-        const Col    fed = c.ink * ((.035f + .26f * c.awake) * c.there * c.bright * (1 + 1.2f * c.struck + .9f * c.beat * c.needs));
+        const Col    fed = c.ink * ((.035f + .26f * c.awake) * c.there * c.bright * (1 + 1.2f * c.struck + .9f * c.beat * c.needs)) *
+                            f.inBackground(c.level);
         const float  scorch = c.gone < 0 ? 0 : sat((c.gone - kFuse) / .1f) * (1 - sat((c.gone - 2.7f) / 1.3f));
         put(row, m.x * k, m.y * k, p.w / 2 * k, p.h / 2 * k);
         put(row + 1, fed.r, fed.g, fed.b, c.awake * (1 - c.needs) * c.there * c.bright);
@@ -2154,8 +2180,10 @@ void draw(Frame& f)
     messages(n);
     conflictTraces(n);
     for (const Drawn& c : chips)
-        if (c.s)
+        if (c.s) {
+            const AtLevel dim(f.g, c.level);
             socket(n, c);
+        }
 
     std::vector<Drawable> panels = drawables(f);
     for (Drawable& d : panels) {
@@ -2185,6 +2213,7 @@ void draw(Frame& f)
         const Drawn& c = chips[i];
         if (!c.s)
             continue;
+        const AtLevel     dim(f.g, c.level);
         const Place&      p    = *c.place;
         const std::size_t from = f.g.inst.size();
         if (!shown(c)) {

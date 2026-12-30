@@ -342,7 +342,8 @@ TEST(settingsRoundTrip)
     s.changeLooks   = true;
     s.changeMinutes = 45;
     s.only30        = true;
-    s.hide          = {MOD_CONTROL | MOD_SHIFT, VK_F9};
+    s.dimQuiet      = true;
+    s.hide         = {MOD_CONTROL | MOD_SHIFT, VK_F9};
     s.monitorsOff   = {L"\\\\?\\DISPLAY#DEL4321#5&1", L"M\u00FCnchen \"2\""};
     CHECK(saveSettings(file, s));
     CHECK(loadSettings(file) == s);
@@ -387,13 +388,14 @@ TEST(settingsBadFieldCostsOnlyItself)
 {
     const Folder folder;
     const auto   file = folder / L"settings.json";
-    write(file, "\xEF\xBB\xBF{\"look\":7,\"hidden\":true,\"changeMinutes\":\"x\",\"only30\":1,"
+    write(file, "\xEF\xBB\xBF{\"look\":7,\"hidden\":true,\"changeMinutes\":\"x\",\"only30\":1,\"dimQuiet\":1,"
                 "\"hide\":{\"modifiers\":0,\"key\":67},\"monitorsOff\":[\"a\",3,\"\",\"b\"]}");
     const Settings s = loadSettings(file.wstring());
     CHECK(s.look == "cortex");
     CHECK(s.hidden);
     CHECK(s.changeMinutes == 30);
     CHECK(!s.only30);
+    CHECK(!s.dimQuiet);
     CHECK(s.hide == Shortcut());   // C alone would take the letter from everybody
     CHECK((s.monitorsOff == std::vector<std::wstring>{L"a", L"b"}));
 
@@ -465,14 +467,16 @@ TEST(menuAsDesigned)
 {
     Settings   s;
     const auto items = menuItems(s, kLooks, true, true);
-    CHECK(items.size() == 5);
-    if (items.size() != 5)
+    CHECK(items.size() == 6);
+    if (items.size() != 6)
         return;
     CHECK(items[0].text == L"&Hide wallpaper" && items[0].shortcut == L"Ctrl+Alt+W");
     CHECK(items[1].text == L"&Look" && items[1].kind == MenuItem::Kind::Submenu);
-    CHECK(items[2].text == L"&Settings...");
-    CHECK(items[3].text == L"&Open Claude Explorer");
-    CHECK(items[4].text == L"&Quit");
+    CHECK(items[2].text == L"&Dim what is quiet" && items[2].kind == MenuItem::Kind::Check);
+    CHECK(!items[2].marked);
+    CHECK(items[3].text == L"&Settings...");
+    CHECK(items[4].text == L"&Open Claude Explorer");
+    CHECK(items[5].text == L"&Quit");
 
     const auto& looks = items[1].children;
     CHECK(looks.size() == 4);
@@ -489,8 +493,10 @@ TEST(menuFollowsTheState)
     s.look          = "orrery";
     s.changeLooks   = true;
     s.changeMinutes = 1;
+    s.dimQuiet      = true;
     const auto items = menuItems(s, kLooks, false, false);
-    CHECK(items.size() == 4);
+    CHECK(items.size() == 5);
+    CHECK(items[2].marked);
     CHECK(items[0].text == L"S&how wallpaper" && items[0].shortcut.empty());
     CHECK(items[1].children[2].marked && !items[1].children[0].marked);
     CHECK(items[1].children[3].marked && items[1].children[3].text == L"Change every &minute");
@@ -503,7 +509,7 @@ TEST(menuIsReal)
 {
     const MenuHandle menu = makeMenu(menuItems(Settings(), {{"a", L"This & that"}, {"cortex", L"Cortex"}}, true, false));
     CHECK(menu != nullptr);
-    CHECK(GetMenuItemCount(menu.get()) == 4);
+    CHECK(GetMenuItemCount(menu.get()) == 5);
     wchar_t text[64]{};
     GetMenuStringW(menu.get(), 0, text, ARRAYSIZE(text), MF_BYPOSITION);
     CHECK(std::wstring(text) == L"&Hide wallpaper\tCtrl+Alt+W");
@@ -634,6 +640,13 @@ TEST(shellTrayAndCommands)
         CHECK(b.shell->settings().look == "orrery" && b.tip == L"Wetware: Orrery");
         CHECK(b.onDisk.back().look == "orrery");   // everything else is saved first
         CHECK(b.command(kMenuChange) && b.shell->settings().changeLooks);
+
+        // Takes effect at once and is remembered.
+        CHECK(!b.shell->settings().dimQuiet);
+        CHECK(b.command(kMenuDim) && b.shell->settings().dimQuiet);
+        CHECK(b.changes.back().dimQuiet && loadSettings(b.file).dimQuiet);
+        CHECK(b.command(kMenuDim) && !b.shell->settings().dimQuiet);
+        CHECK(!b.changes.back().dimQuiet && !loadSettings(b.file).dimQuiet);
 
         const size_t before = b.changes.size();
         b.shell->setLook("orrery");

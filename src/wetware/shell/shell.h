@@ -25,6 +25,7 @@ struct Settings {
     bool        changeLooks   = false;
     int         changeMinutes = 30;
     bool        only30        = false;   // never more than 30 frames a second
+    bool        dimQuiet      = false;   // only what works keeps all of its light
     Shortcut    hide;
     std::vector<std::wstring> monitorsOff;   // Monitor::id
 

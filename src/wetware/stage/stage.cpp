@@ -156,10 +156,25 @@ void Stage::setSize(float W, float H, float ui)
     ask();
 }
 
+void Stage::setDim(bool on)
+{
+    if (on == dim_)
+        return;
+    dimFrom_ = dimAt(now_);
+    dimMs_   = snap_ ? 0 : now_;
+    dim_     = on;
+}
+
+float Stage::dimAt(std::int64_t now) const
+{
+    const float to = dim_ ? 1.f : 0.f;
+    return dimMs_ ? dimFrom_ + (to - dimFrom_) * ease(along(now, dimMs_, kDimMs)) : to;
+}
+
 void Stage::settle()
 {
     snap_  = true;
-    outMs_ = inMs_ = 0;
+    outMs_ = inMs_ = dimMs_ = 0;
     from_.reset();
 }
 
@@ -272,14 +287,18 @@ bool Stage::draw(Canvas& g, Glyphs& glyphs, std::int64_t now, double t, Shown& o
 
     g.begin(glyphs, on->scale, out.style.dist);
     Frame f{*look_, g, *scene_, *on, now, t, on->W / on->scale, on->H / on->scale, out.style};
+    dimQuiet(f, dimAt(now));
     look_->draw(f);
+    // Again, since looks start their style from scratch.
+    out.style.ambient = f.quiet;
     g.liftRaised();
     return true;
 }
 
 bool Stage::moving(std::int64_t now) const
 {
-    if (from_ || outMs_ || next_ || (inMs_ && now - inMs_ < kSwitchMs))
+    if (from_ || outMs_ || next_ || (inMs_ && now - inMs_ < kSwitchMs) ||
+        (dimMs_ && now - dimMs_ < kDimMs))
         return true;
     if (!scene_)
         return false;

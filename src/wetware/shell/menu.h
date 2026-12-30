@@ -16,6 +16,7 @@ enum MenuCommand : UINT {
     kMenuSettings   = 0x4003,
     kMenuExplorer   = 0x4004,
     kMenuQuit       = 0x4005,
+    kMenuDim        = 0x4006,
     kMenuLookFirst  = 0x4100,   // plus the index of the look
     kMenuLookBehind = 0x4200,
 };

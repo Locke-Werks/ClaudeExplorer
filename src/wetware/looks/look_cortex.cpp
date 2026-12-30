@@ -413,7 +413,9 @@ private:
 
     Cell*       cell(int session) { return &cells_[static_cast<std::size_t>(session)]; }
     const Board* boardOf(int agent) const;
-    float       clock(double seconds, float phase = 0) const
+    // Of a cell and all that belongs to it but its panels, for AtLevel.
+    float       levelAt(const Cell& c) const { return f_.level(static_cast<int>(&c - cells_.data())); }
+    float      clock(double seconds, float phase = 0) const
     {
         return std::sin(turn(f_.t, seconds) + phase);
     }
@@ -819,7 +821,9 @@ void Picture::light()
         user[4 * k + 3]           = wide * K_;
         user[4 * (kWays + k)]     = way.x;
         user[4 * (kWays + k) + 1] = way.y;
-        g_.lights.push_back({c.p * K_, r * K_, col * (w * 1.15f * share)});
+        // The shader multiplies beams and shells by this light, so they follow its level.
+        const AtLevel level(g_, levelAt(c));
+        g_.light(c.p * K_, r * K_, col * (w * 1.15f * share));
         ++k;
     }
     user[4 * kInfo]     = static_cast<float>(k);
@@ -964,6 +968,7 @@ void Picture::filaments(const Cell& c)
 {
     if (c.ink <= 0 || c.born < kIgnite)
         return;
+    const AtLevel level(g_, levelAt(c));
     roots(c);
 
     const Session& s   = *c.s;
@@ -1178,6 +1183,7 @@ void Picture::link(const Board& b)
     const float a = b.d.presence * c.ink;
     if (a <= 0)
         return;
+    const AtLevel level(g_, b.d.level);
     const bool  agent = b.d.kind == PanelKind::Agent;
     const Col   base  = agent                          ? kCyan
                         : b.d.kind == PanelKind::Work ? kAmber
@@ -1203,7 +1209,8 @@ void Picture::board(const Board& b)
 {
     if (b.d.presence <= .004f)
         return;
-    const Cell&   c    = *cell(b.d.session);
+    const AtLevel level(g_, b.d.level);
+    const Cell&  c    = *cell(b.d.session);
     const Place&  p    = *b.d.place;
     const bool    term = b.d.kind == PanelKind::Terminal;
     const float   w = term ? c.wake : 1, phase = h01(p.key + 3) * kTau;
@@ -1242,7 +1249,7 @@ void Picture::board(const Board& b)
 
     const std::size_t from = g_.inst.size();
     panel(f_, b.d, b.q + V3{0, 0, 8 * b.knock} + norm(V3{b.q.x - c.p.x, b.q.y - c.p.y, 0}) * (3 * b.knock), ux, uy, k);
-    hold(from, b.d.presence > .98f ? .54f : .8f, .30f);
+    hold(from, (b.d.presence > .98f ? .54f : .8f) * b.d.level, .30f);
     if (b.d.kind == PanelKind::Agent && b.d.presence > .9f) {
         g_.glow(b.tie.d, 28 + 6 * b.knock, kCyan * ((.35f + .20f * b.knock) * k.bright), 2.4f);
         g_.arc(b.tie.d, kX, kY, 8, 1.2f, 0, kTau, kIce * (.42f * k.bright));
@@ -1257,6 +1264,7 @@ void Picture::gathers(const Cell& c)
     const float b = c.born, x = b - kIgnite, u = sat(b);
     if (x > .6f)
         return;
+    const AtLevel level(g_, levelAt(c));
     const V3  p = c.p;
     const Key k = c.key;
     g_.glow(p, 560, dark(.60f * ease(b / .9f) * (1 - sat(x / .5f))), 1.6f);
@@ -1317,6 +1325,7 @@ void Picture::ignites(const Cell& c)
     const float x = c.born - kIgnite;
     if (x < 0 || x > 2.6f)
         return;
+    const AtLevel level(g_, levelAt(c));
     constexpr int kThreads = 84;
     const V3      p        = c.p;
     const float   power    = 1.15f * c.gain * ease(x / .10f);
@@ -1359,6 +1368,7 @@ void Picture::ends(const Cell& c)
 {
     if (c.end < 0)
         return;
+    const AtLevel level(g_, levelAt(c));
     const V3 p = c.p;
     if (c.end < kPoint) {
         Emitter e;
@@ -1515,7 +1525,8 @@ void Picture::nucleus(const Cell& c)
 {
     if (c.born < kIgnite || c.ink <= 0)
         return;
-    const V3    p = c.p;
+    const AtLevel level(g_, levelAt(c));
+    const V3   p = c.p;
     const float R = c.R, r = R * c.size, red = c.red(0);
     const float w    = std::max(c.wake, .85f * red);
     const float fl   = c.flash / (1 + .35f * c.flash);
@@ -1611,6 +1622,7 @@ void Picture::name(const Cell& c)
                       (c.end >= 0 ? 1 - sat((c.end - .3f) / .5f) : 1);
     if (ink <= 0)
         return;
+    const AtLevel level(g_, levelAt(c));
     const V3    p  = c.rest;
     const float w  = std::max(c.wake, .85f * c.red(0)), y = c.R * 1.6f + 36;
     const Text  line = s.state == State::NeedsYou && !s.attention.empty() ? s.attention : stateLine(s, f_.now);
@@ -1683,6 +1695,7 @@ void Picture::messages()
             continue;
         // Through the cell and out on its far side. It starts as wide as the cell and
         // lights up while it spreads, so there is never a bright ball.
+        const AtLevel level(g_, 1);
         const float x = t.landed;
         const V3    d = norm(b.rest - a.rest);
         Emitter     e;
@@ -1718,13 +1731,14 @@ void Picture::drop(const Curve& c, float u, float way, float size)
     g_.glow(p, size * 1.5f, ink * .30f, 1.5f);
     g_.arc(p, kX, kY, size * .95f, 2.4f, 0, kTau, kIce * .7f);
     g_.glow(p - V3{size * .3f, size * .3f, 0}, size * .35f, kWhite * .8f, 1.8f);
-    g_.lights.push_back({p * K_, 420 * K_, kCyan * .05f});
+    g_.light(p * K_, 420 * K_, kCyan * .05f);
     heads_.push_back({p, size * 3.4f, ink * .14f});
 }
 
 // Subagents leave their cell as a drop and come back as one.
 void Picture::drops()
 {
+    const AtLevel level(g_, 1);   // all of it is seconds old
     const Col ink = mix(kCyan, kIce, .5f);
     for (const Beat& e : all_) {
         const bool born = e.kind == EventKind::AgentBorn;
@@ -1870,6 +1884,7 @@ void Picture::draw()
     for (const Beat& e : all_) {
         if (e.kind != EventKind::CallStarts || e.age > .3f)
             continue;
+        const AtLevel level(g_, callLevel(f_, e.session, e.age));
         for (const Board& b : boards_) {
             if (b.d.session != e.session || b.d.presence < .5f)
                 continue;
@@ -1907,8 +1922,10 @@ void Picture::draw()
                      [](const Board& a, const Board& b) { return a.d.place->z > b.d.place->z; });
     for (const Board& b : boards_)
         board(b);
-    for (const Head& h : heads_)
+    for (const Head& h : heads_) {
+        const AtLevel level(g_, 1);
         g_.glow(h.p, h.r, h.c, 3);
+    }
     shadows();
 
     const std::size_t from = g_.inst.size();

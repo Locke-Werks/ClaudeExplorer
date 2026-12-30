@@ -43,6 +43,7 @@ public:
     void setScene(ScenePtr scene);
     void setLook(const Look& look);
     void setOnly30(bool on);
+    void setDim(bool on);   // what is quiet
     // Monitor::id of those somebody can see now.
     void setVisible(std::vector<std::wstring> monitorIds);
     void surfacesChanged();
@@ -106,7 +107,7 @@ private:
         ScenePtr                  scene;   // null when there is no new one
         const Look*               look = nullptr;
         std::vector<std::wstring> visible;
-        bool                      only30 = false, surfaces = true, visibility = true, stop = false;
+        bool                      only30 = false, dim = false, surfaces = true, visibility = true, stop = false;
     };
     std::mutex mutex_;
     Mail       mail_;
@@ -125,6 +126,7 @@ private:
     ScenePtr                             scene_;
     const Look*                          look_   = nullptr;
     bool                                 only30_ = false;
+    bool                                 dim_    = false;
     int                                  nextId_ = 0;
     double                               driftFrom_ = 0;   // the clock when `t` was 0
     Canvas                               canvas_;

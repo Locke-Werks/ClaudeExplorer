@@ -80,6 +80,7 @@ void Canvas::begin(Glyphs& glyphs, float scale, float dist)
     dist_   = dist;
     busy    = false;
     still   = false;
+    level   = 1;
     inst.clear();
     lights.clear();
     claims.clear();
@@ -93,8 +94,9 @@ void Canvas::begin(Glyphs& glyphs, float scale, float dist)
 
 void Canvas::push(Inst i)
 {
-    i.o = i.o * scale_;
-    i.u = i.u * scale_;
+    i.o   = i.o * scale_;
+    i.u   = i.u * scale_;
+    i.col = i.col * level;
     if (i.type == static_cast<float>(Shape::Line)) {
         i.v.x *= scale_;
         i.v.y *= scale_;
@@ -118,7 +120,7 @@ float Canvas::width(Font f, float size, const Text& t) const { return widthOf(f,
 void Canvas::note(const std::string& s, float size)
 {
     if (record && !s.empty())
-        drawn.push_back({s, size * scale_, busy});
+        drawn.push_back({s, size * scale_, busy, level});
 }
 
 void Canvas::glyph(Font f, char32_t ch, float size, V3 o, V3 ux, V3 uy, Col c)
@@ -309,6 +311,8 @@ void Canvas::emit(const Emitter& e)
     b.e.wander *= scale_;
     b.e.size *= scale_;
     b.e.sizeEnd *= scale_;
+    b.e.color    = e.color * level;
+    b.e.colorEnd = e.colorEnd * level;
     b.before = inst.size();
     bursts.push_back(b);
 }

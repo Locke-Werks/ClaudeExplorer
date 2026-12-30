@@ -378,6 +378,12 @@ private:
             apply(s);
             return true;
         }
+        case kMenuDim: {
+            Settings s = settings_;
+            s.dimQuiet = !s.dimQuiet;
+            apply(s);
+            return true;
+        }
         case kMenuSettings:
             settingsWindow_->open();
             return true;

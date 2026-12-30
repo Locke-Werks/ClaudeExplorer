@@ -100,6 +100,7 @@ struct Drawable {
     int          session = 0;
     int          agent   = -1;
     float        presence = 1;
+    float        level    = 1;   // for AtLevel; panel() does that itself
 };
 // In the order of the scene. A panel without a place yet is left out.
 std::vector<Drawable> drawables(const Frame& f);
@@ -144,6 +145,17 @@ void flightWords(Frame& f, const Message& m, const std::function<V3(float)>& at,
 // Dashed line between two sessions on the same file (orange) or in the same
 // repository (`calm`), with its name. `path` as above, by session index.
 void conflicts(Frame& f, Col calm, const std::function<Curve(int a, int b)>& path);
+
+// "Dim what is quiet", from 0 for off to 1. Sets the levels of the frame, before the
+// look draws. Working sessions and what happens right now keep all of their light, one
+// that waits for the user as well except for its panels, and the rest keeps a fifth.
+void dimQuiet(Frame& f, float dim);
+// Of a subagent's panel and of what connects it: one that has finished is quiet.
+float agentLevel(const Frame& f, int agent);
+// Of a call `age` seconds after it was seen, wherever it is drawn.
+float callLevel(const Frame& f, int session, float age);
+// Of the trace of a message. What flies has all of its light.
+float flightLevel(const Frame& f, const Flight& q);
 
 inline constexpr Col kConflict{1.0f, .34f, .04f};
 inline constexpr Col kRed{1.0f, .06f, .05f};   // NeedsYou, and nothing else

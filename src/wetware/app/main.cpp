@@ -264,6 +264,7 @@ void App::settingsChanged(const Settings& s)
     if (const Look* l = findLook(s.look))
         loop_->setLook(*l);
     loop_->setOnly30(s.only30);
+    loop_->setDim(s.dimQuiet);
     if (s.changeLooks != changeLooks_ || s.changeMinutes != changeMinutes_)
         armLookTimer(s);
     update();

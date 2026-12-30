@@ -10,7 +10,8 @@
 //           rim, how far its color has come back from the crown
 //   2+3k      what struck it: place in radii from the middle of the rim, age, power
 //   3+3k      light of a message that fills it, share that has come apart, how far it
-//             is closed, a number of its own
+//             is closed, a number of its own below 1 plus 128 times what its light has
+//             above 1, where the rest of the picture is dimmed. lcol has that already.
 #include "common.hlsli"
 
 // The dome curls in below its widest place, to 105 degrees. The same numbers are in
@@ -121,10 +122,11 @@ float4 psBackground(Full i) : SV_Target
         float lip  = -0.20 * sqrt(saturate(1 - h * h / (rim * rim)));
         float in_  = smoothstep(1.03, 0.95, abs(nx)) * smoothstep(1.02, 0.97, hh) *
                     smoothstep(lip - 0.02, lip + 0.02, v);
-        // One that comes or goes covers as little as it shines.
-        in_ *= saturate(bright * 12);
+        // One that comes or goes covers as little as it shines, dimmed or not.
+        float lit = 1 + floor(own.w) / 128;
+        in_ *= saturate(bright / lit * 12);
         // Holes eat into one that comes apart.
-        float holes = n3(float3(h * 6, v * 6, own.w * 40));
+        float holes = n3(float3(h * 6, v * 6, frac(own.w) * 40));
         in_ *= smoothstep(own.y * 1.25 - 0.22, own.y * 1.25, holes + 0.001);
         if (in_ <= 0)
             continue;
@@ -148,7 +150,7 @@ float4 psBackground(Full i) : SV_Target
         float  canal  = pow(abs(sin(turn * 13)), 7);
         float  muscle = 0.5 + 0.5 * cos(sn * 38);
         float  grain  = (0.12 + 0.75 * canal + 0.35 * muscle * muscle) * tex;
-        float3 pure   = col / max(bright, 1e-3);
+        float3 pure   = col / max(bright, 1e-3) * lit;
         // The blow runs on from where it struck.
         float reach = length(float2(h, v) - hit.xy);
         float ring  = (reach - 3.4 * hit.z) / 0.42;

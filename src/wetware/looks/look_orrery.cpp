@@ -962,13 +962,14 @@ void Picture::room()
         there           = std::min(1.f, there + on);
         const Col   c   = mix(kIce, kRed, d.need);
         const float red = d.need * (.4f + .9f * d.beat);
-        g_.lights.push_back({d.p * K, d.r * 1.8f * K,
-                             c * (((.007f + .014f * d.work) * dim + .020f * d.flash + .012f * red) * on) +
-                                 kGold * (.010f * std::min(d.gold, 1.f))});
+        const AtLevel level(g_, f_.level(d.index));
+        g_.light(d.p * K, d.r * 1.8f * K,
+                 c * (((.007f + .014f * d.work) * dim + .020f * d.flash + .012f * red) * on) +
+                     kGold * (.010f * std::min(d.gold, 1.f)));
         if (n == kMostDials)
             continue;
         const float open = ((.014f + .032f * d.work) * dim + .05f * d.flash + .035f * red) * on * (1 - .5f * sat(d.fold));
-        put(kDialAt + 2 * n, d.p.x * K, d.p.y * K, d.r * K, open);
+        put(kDialAt + 2 * n, d.p.x * K, d.p.y * K, d.r * K, open * f_.inBackground(f_.level(d.index)));
         put(kDialAt + 2 * n + 1, c.r, c.g, c.b, d.index % 2 ? -turn : turn);
         ++n;
     }
@@ -1506,6 +1507,7 @@ void Picture::strikes(const Beat& b)
     const Dial& d = dialAt(b.session);
     if (!d.s || d.have[kHourRing] <= 0 || b.age > 1.6f)
         return;
+    const AtLevel level(g_, callLevel(f_, b.session, b.age));
     const float  loud = b.room * std::min(1.f, .35f + .65f * b.flash);
     const Board* by   = nullptr;
     for (const Board& q : boards_)
@@ -1575,6 +1577,7 @@ void Picture::flight(const Flight& q)
     const Dial &from = dialAt(q.from), &to = dialAt(q.to);
     if (!q.flies || !from.s || !to.s)
         return;
+    const AtLevel    level(g_, 1);
     const Message&   m    = s_.messages[static_cast<std::size_t>(q.index)];
     const FlightTime t    = flightTime(q.age);
     const float      room = roomOf(beats_, m.key);
@@ -1649,6 +1652,7 @@ void Picture::leader(const Board& b)
     const float br = materialOf(b).bright * b.d.presence;
     if (br <= .003f)
         return;
+    const AtLevel level(g_, b.d.level);
     const Leader l = leaderOf(b);
     const Col    c = materialOf(b).frame * (.55f * br * (1 + b.kick));
     // A long one steps back in its middle, so that where two cross it stays quiet.
@@ -1661,6 +1665,7 @@ void Picture::leader(const Board& b)
 // The end of a leader on its dial, above the dial's own rings.
 void Picture::knob(const Board& b)
 {
+    const AtLevel  level(g_, b.d.level);
     const Material m = materialOf(b);
     if (b.d.presence > .003f)
         g_.arc(leaderOf(b).from, kX, kY, 5, 1.3f, 0, kTau, m.frame * (m.bright * b.d.presence));
@@ -1686,6 +1691,8 @@ void Picture::body(const Board& b)
     };
     const bool  comes = b.born < kArrive, goes = b.gone >= kFolded * .8f;
     const float home  = (b.gone - kFolded * .8f) / (kArrive - kFolded * .8f);
+    // On its way, and just after, it is lit even when its session is quiet.
+    const AtLevel level(g_, std::max(b.d.level, callLevel(f_, -1, goes ? b.gone : b.born)));
     if (goes && home >= 1) {
         const float x = b.gone - kArrive;
         g_.shock({c.p, x, 7 * b.room, 900, 90, 3});
@@ -1781,6 +1788,7 @@ void Picture::board(const Board& b)
     const Drawable& d = b.d;
     if (d.presence <= .004f)
         return;
+    const AtLevel  level(g_, d.level);
     const Material m = materialOf(b);
     const Rail     r = railOf(b);
     g_.line(r.top, r.bottom, 2, 2, m.frame * (.7f * m.bright * d.presence * (1 + b.kick)));
@@ -1828,8 +1836,10 @@ void Picture::draw()
     air();
 
     for (const Dial& d : dials_)
-        if (d.s)
+        if (d.s) {
+            const AtLevel level(g_, f_.level(d.index));
             movement(d);
+        }
     conflicts(f_, kSteel * .7f, [&](int a, int b) {
         const V3 p = rim(dialAt(a), dialAt(b).p), q = rim(dialAt(b), dialAt(a).p);
         return Curve{p, mix(p, q, 1 / 3.f), mix(p, q, 2 / 3.f), q};
@@ -1853,6 +1863,7 @@ void Picture::draw()
         const Dial& d = dials_[i];
         if (!d.s)
             continue;
+        const AtLevel level(g_, f_.level(d.index));
         dial(d, newest[i]);
         appears(d);
         ends(d);

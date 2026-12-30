@@ -95,6 +95,7 @@ struct Light {
     V3    p;
     float r = 0;
     Col   c;
+    float level = 1;   // how far `c` is dimmed already
 };
 
 // A front that runs outward from a place and pushes what it passes: shapes at
@@ -124,6 +125,7 @@ struct DrawnText {
     std::string s;
     float       px = 0;   // size on screen before perspective
     bool        busy = false;   // belongs to a working session: see Canvas::busy
+    float       level = 1;      // Canvas::level
 };
 
 struct Style {
@@ -163,6 +165,10 @@ struct Style {
     // What is left of the trails after one second, 0 for none. They grow by
     // `trailZoom` and move by (trailX, trailY) pixels in that second.
     float trail = 0, trailZoom = 0, trailX = 0, trailY = 0;
+
+    // How much of its light the background keeps. The lights of the haze stay what
+    // they are, so a bright one still lights a dark background. Set by dimQuiet().
+    float ambient = 1;
 };
 
 struct Curve {
@@ -226,6 +232,12 @@ public:
     bool                   record = false;   // fills `drawn`
     bool                   busy   = false;   // what is drawn now belongs to a working session
     bool                   still  = false;   // no front moves the text drawn now: for names
+    // Of the light of everything drawn now, 1 for all of it. What hides what is below
+    // still hides it. See AtLevel in look.h.
+    float                  level  = 1;
+
+    // In pixels, at the level of what is drawn now.
+    void light(V3 p, float r, Col c) { lights.push_back({p, r, c * level, level}); }
 
     // ------------------------------------------------------------- text
     float width(Font f, float size, const Text& t) const;

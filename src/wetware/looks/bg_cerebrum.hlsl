@@ -18,7 +18,13 @@
 //   80+j    light in the folds: x, y, region + 32 * kind + 0.9 * strength, age. Kind 0 is
 //           a call, 2 a subagent that sinks in, 3 a call of a subagent, 4 light that
 //           gathers for a subagent that leaves
-//   120     how strong the two landings are
+//   120     how strong the two landings are, level of what messages light
+//   121+i/4  the level of region i
+//
+// The levels are for "dim what is quiet": how much brighter light has to be here, to
+// come out right when the whole picture is dimmed after this. 1 without dimming.
+// Ceilings know nothing of them: beside the light of the brain goes `more`, what the
+// levels add to it, and takes part in all that is done to it. It is 0 without dimming.
 #include "common.hlsli"
 
 static const float3 kGreen    = float3(0.05, 1.0, 0.30);
@@ -28,6 +34,7 @@ static const int    kShares   = 72;
 static const int    kDashes   = 76;
 static const int    kRipples  = 80;
 static const int    kStrength = 120;
+static const int    kLevels   = 121;
 
 float sq(float x) { return x * x; }
 float h1(float n) { return frac(sin(n * 12.9898 + 4.1) * 43758.5453); }
@@ -128,6 +135,12 @@ float3 calm(float3 c, float top)
     float m = max(c.r, max(c.g, c.b));
     return c / sqrt(1 + sq(m / top));
 }
+float3 calm(float3 c, float top, inout float3 more)
+{
+    float m = max(c.r, max(c.g, c.b)), by = sqrt(1 + sq(m / top));
+    more /= by;
+    return c / by;
+}
 
 // From the room into the brain and back.
 float3 intoBrain(float3 v)
@@ -149,6 +162,7 @@ float3 colorOf(int k, float red)
     return red > 0.5 ? kRed * (0.12 + 0.88 * (2 * red - 1)) : user[kRegions + 4 * k + 1].rgb * (1 - 1.76 * red);
 }
 float redOf(int k) { return saturate(user[kRegions + 4 * k + 3].x) * saturate(1 - user[kRegions + 4 * k + 3].y); }
+float levelOf(uint k) { return user[kLevels + k / 4][k % 4]; }
 
 // ----------------------------------------------------------------- the room
 
@@ -181,7 +195,7 @@ float3 floorAt(Ray r)
             float2 c = float2(a.x * cy - 0.35 * sy, -a.x * sy - 0.35 * cy) * 1.25;
             pool += colorOf(k, redOf(k)) * (user[kRegions + 4 * k + 1].w *
                     saturate(user[kRegions + 4 * k + 2].x) * 0.075 * (s.x > 0 ? 0.45 : 1) *
-                    exp(-dot(v - c, v - c) * 3.2) * (1 + 0.8 * s.w));
+                    exp(-dot(v - c, v - c) * 3.2) * (1 + 0.8 * s.w) * levelOf(k));
         }
         col += pool * (0.45 + 0.9 * n3(float3(p.xz / (210 * user[3].z), 2)));
     }
@@ -283,7 +297,8 @@ float3 shaftsAt(float2 px, float thick)
         float  near = exp(9 * (dot(a, w / max(l, 0.05)) - 1)) * saturate(l * 3) * (1 + 5 * red);
         sum += near;
         c += colorOf(k, red) * (user[kRegions + 4 * k + 1].w *
-             saturate(user[kRegions + 4 * k + 2].x) * (0.75 + 0.45 * user[kRegions + 4 * k + 3].w) * near);
+             saturate(user[kRegions + 4 * k + 2].x) * (0.75 + 0.45 * user[kRegions + 4 * k + 3].w) * near *
+             levelOf(k));
     }
     return c * (user[2].y / sum * beam * smoothstep(0.55, 0.95, d) * exp(-max(d - 0.85, 0) * 1.5) *
                 (0.35 + 2.6 * thick) * 0.15);
@@ -389,9 +404,11 @@ float3 rippleAt(Surface s, float4 q, int own, inout float3 spark)
 }
 
 // What the session that owns this place adds. `bleed` is what its neighbors throw over
-// the border, `redNear` how red they are, `waits` how much of the place is red.
-float3 regionAt(Surface s, int own, float e1, float e2, float3 base, float3 bleed, float redNear,
-                inout float3 spark, out float waits)
+// the border, `redNear` how red they are, `waits` how much of the place is red. `next` is
+// the region on the other side of the nearest seam.
+float3 regionAt(Surface s, int own, int next, float e1, float e2, float3 base, float3 bleed,
+                float3 bleedMore, float redNear, inout float3 spark, inout float3 sparkMore,
+                out float3 more, out float waits)
 {
     float4 a = user[kRegions + 4 * own], b = user[kRegions + 4 * own + 1];
     float4 f = user[kRegions + 4 * own + 2], c = user[kRegions + 4 * own + 3];
@@ -403,6 +420,8 @@ float3 regionAt(Surface s, int own, float e1, float e2, float3 base, float3 blee
 
     float inside = smoothstep(0.004, -0.012, e1);
     float edge   = min(-e1, e2 - e1) / (2 * R), deep = saturate(edge / R * 2);
+    // On a seam the levels of both sides meet halfway.
+    float up = lerp(levelOf(own) - 1, levelOf(next) - 1, 0.5 * smoothstep(0.006, 0, (e2 - e1) / (2 * R)));
 
     // When light from the seed gets here: first along the depth of the folds, the
     // crests catch fire later.
@@ -428,6 +447,7 @@ float3 regionAt(Surface s, int own, float e1, float e2, float3 base, float3 blee
     float full_ = smoothstep(-0.006, 0.006, s.w.y - level), top = exp(-sq((s.w.y - level) * 150));
 
     base *= 1 - 0.92 * max(inside * lit, line_);
+    float3 others = base * (1 - inside);   // tissue that is not the region's
     float power = b.w * (1 + 0.40 * c.w) *
                   lerp(1, 0.20 + 1.05 * exp(-deep * 5.5) + 0.85 * exp(-ds * ds * 22), red);
     base += rc * (inside * lit * power * (s.light * lerp(0.20, 0.62, full_) + top * 0.35));
@@ -449,7 +469,10 @@ float3 regionAt(Surface s, int own, float e1, float e2, float3 base, float3 blee
             base += float3(1, 0.07, 0.05) * (inside * red * (0.10 + 1.5 * folds) * saturate((2.2 - c.x) * 4) *
                                              exp(-sq(((c.x - 1.2) * 1.15 - deep - 0.06 * s.crest) * 6.5)));
     }
-    base = calm(base, 0.44) + bleed * (folds * 0.75);
+    more = (base - others) * up;
+    base = calm(base, 0.44, more) + bleed * (folds * 0.75);
+    more += bleedMore * (folds * 0.75);
+    float3 before = base;
 
     // Charge: the same folds, drawn inward and brighter towards the middle.
     if (c.z > 0)
@@ -463,25 +486,36 @@ float3 regionAt(Surface s, int own, float e1, float e2, float3 base, float3 blee
     if (c.y > 0)
         base += float3(0.35, 1, 0.5) * (inside * exp(-sq((when - c.y) * 7)) * saturate(2.1 - c.y) *
                                         (0.18 + 1.5 * folds) * sq(1 - red));
+    more += (base - before) * up;
 
-    float3 lights = 0, sparks = 0;
+    float3 lights = 0, sparks = 0, lightsMore = 0, sparksMore = 0;
     [loop] for (int n = 0; n < (int)user[2].w; n++) {
         float4 q = user[kRipples + n];
-        [branch] if (length(s.w - q.xy) < farthest(q))
+        [branch] if (length(s.w - q.xy) < farthest(q)) {
+            float3 l0 = lights, s0 = sparks;
+            float  its = levelOf((uint)q.z % 32) - 1;   // also where it runs into a neighbor
             lights += rippleAt(s, q, own, sparks);
+            lightsMore += (lights - l0) * its;
+            sparksMore += (sparks - s0) * its;
+        }
     }
     // Many calls at once stay gold instead of adding up to white.
-    spark += calm(sparks, 1.5) * inside;
-    return base + calm(lights, 1.3) * inside;
+    spark += calm(sparks, 1.5, sparksMore) * inside;
+    sparkMore += sparksMore * inside;
+    base += calm(lights, 1.3, lightsMore) * inside;
+    more += lightsMore * inside;
+    return base;
 }
 
 // Which session owns a place: the smallest distance to a seed, less its radius. And what
 // the light of all of them does to the folds around them.
-int ownerOf(float2 w, out float e1, out float e2, out float3 bleed, out float redNear)
+int ownerOf(float2 w, out int next, out float e1, out float e2, out float3 bleed, out float3 bleedMore,
+            out float redNear)
 {
     int own = -1;
+    next    = 0;
     e1 = e2 = 1e3;
-    bleed   = 0;
+    bleed = bleedMore = 0;
     redNear = 0;
     [loop] for (int m = 0; m < (int)user[2].z; m++) {
         float4 a = user[kRegions + 4 * m];
@@ -489,15 +523,19 @@ int ownerOf(float2 w, out float e1, out float e2, out float3 bleed, out float re
         float  e = dot(v, v) - a.z * a.z;
         [branch] if (e < 0.25) {
             float red = redOf(m), near = exp(-max(e, 0) * 26);
+            float3 before = bleed;
             bleed += (colorOf(m, red) * (user[kRegions + 4 * m + 3].w * 0.9) + kRed * (red * 0.40)) * near;
+            bleedMore += (bleed - before) * (levelOf(m) - 1);
             redNear = max(redNear, red * near);
         }
         if (e < e1) {
-            e2  = e1;
-            e1  = e;
-            own = m;
-        } else {
-            e2 = min(e2, e);
+            e2   = e1;
+            e1   = e;
+            next = max(own, 0);
+            own  = m;
+        } else if (e < e2) {
+            e2   = e;
+            next = m;
         }
     }
     return own;
@@ -542,12 +580,14 @@ float3 cortexAt(float3 o, float3 d, float t, float t1, float2 onBrain, out float
                             0.20 * rim * (0.25 + 0.75 * s.crest) + 0.022 * s.scan * s.crest);
 
     float  e1, e2, redNear, waits = 0;
-    float3 bleed, spark = 0;
-    int    own = ownerOf(s.w, e1, e2, bleed, redNear);
-    if (own >= 0 && part < 1.5)
-        base = regionAt(s, own, e1, e2, base, bleed, redNear, spark, waits);
-    else
+    float3 bleed, bleedMore, more = 0, spark = 0, sparkMore = 0;
+    int    next, own = ownerOf(s.w, next, e1, e2, bleed, bleedMore, redNear);
+    if (own >= 0 && part < 1.5) {
+        base = regionAt(s, own, next, e1, e2, base, bleed, bleedMore, redNear, spark, sparkMore, more, waits);
+    } else {
         base = calm(base, 0.44) + bleed * (s.g * s.g * 0.5);
+        more = bleedMore * (s.g * s.g * 0.5);
+    }
 
     // The slice that travels through: its trace on the surface, and the cut inside.
     const float3 sn  = float3(0.76, 0.12, 0.64);
@@ -561,6 +601,7 @@ float3 cortexAt(float3 o, float3 d, float t, float t1, float2 onBrain, out float
     }
 
     // Bolts light the tissue they pass.
+    float3 before = base;
     [unroll] for (int z = 4; z < 6; z++) {
         [branch] if (user[z].w > 0) {
             float3 c = user[z].xyz - o, x = c - d * dot(c, d), y = p - user[z].xyz;
@@ -585,20 +626,25 @@ float3 cortexAt(float3 o, float3 d, float t, float t1, float2 onBrain, out float
             open += user[kStrength][y2] * exp(-sq(l.w * 7) - dot(u, u) * 9);
         }
     }
+    more += (base - before) * (user[kStrength].z - 1);
 
     // Green light that falls on a waiting region turns red, or it would read as amber.
     // On the way it goes through dark.
     if (waits > 0) {
         base *= 1 - 2.6 * waits * (1 - waits);
-        float m1 = max(base.r, base.g * 0.55);
-        m1 /= sqrt(1 + sq(m1 / 0.62));
+        more *= 1 - 2.6 * waits * (1 - waits);
+        float m1 = max(base.r, base.g * 0.55), by = sqrt(1 + sq(m1 / 0.62));
+        float m2 = max(more.r, more.g * 0.55) / by;
+        m1 /= by;
         base = lerp(base, float3(m1, m1 * 0.06 + base.b * 0.05, m1 * 0.05), waits);
+        more = lerp(more, float3(m2, m2 * 0.06 + more.b * 0.05, m2 * 0.05), waits);
     }
     // The ceiling opens around a landing for a blink and closes again.
-    base = calm(base, 0.53 + 0.25 * open) + spark;
+    base = calm(base, 0.53 + 0.25 * open, more) + spark;
+    more += sparkMore;
 
     float roll = exp(-sq((frac(time * 0.085) * 2.8 - 1.3 - onBrain.y) * 7));
-    return base * (user[2].y * (1 + 0.55 * roll));
+    return (base + more) * (user[2].y * (1 + 0.55 * roll));
 }
 
 float4 psBackground(Full i) : SV_Target
@@ -658,8 +704,8 @@ float4 psBackground(Full i) : SV_Target
     float3 air = airAt(room, off, thick);
     air += shaftsAt(px, thick);
     // Behind the panels the air has a ceiling, so that a busy moment does not outshine
-    // them.
-    col += lerp(air, calm(air, 0.040), smoothstep(0.20, 0.42, abs(i.uv.x - 0.5)));
+    // them. It is meant for the picture after dimming.
+    col += lerp(air, calm(air, 0.040 / ambient), smoothstep(0.20, 0.42, abs(i.uv.x - 0.5)));
     col += coneAt(room, off);
 
     return float4(col * lerp(1, 0.30, solid) + (solid > 0 ? brain * solid : brain), 1);

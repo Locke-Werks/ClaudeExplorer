@@ -155,6 +155,7 @@ std::vector<MenuItem> menuItems(const Settings& s, const std::vector<LookName>& 
                                    : L"Change every " + std::to_wstring(s.changeMinutes) + L" &minutes";
     look.children.push_back({Kind::Check, kMenuChange, every, {}, s.changeLooks, {}});
     items.push_back(std::move(look));
+    items.push_back({Kind::Check, kMenuDim, L"&Dim what is quiet", {}, s.dimQuiet, {}});
 
     items.push_back({Kind::Command, kMenuSettings, L"&Settings...", {}, false, {}});
     if (explorerInstalled)

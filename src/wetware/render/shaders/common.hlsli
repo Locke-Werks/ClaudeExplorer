@@ -81,7 +81,7 @@ cbuffer Constants : register(b0)
     int    nShafts;
     float2 trailShift;     // in uv
     int    nShocks;
-    float  unused;
+    float  ambient;        // Style::ambient; lcol has it taken out already
     float4 shockAt[16];    // place in the scene, how far it pushes now
     float4 shockRing[16];  // radius and 1 / width in the scene, then in pixels
     float4 shockEye[16];   // place on the screen in pixels from the middle, push in pixels

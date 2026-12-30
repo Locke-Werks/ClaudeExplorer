@@ -899,6 +899,7 @@ struct Home {
     float          there = 0;   // whether it stands at all
     float          room  = 0;   // how far the city has made way for it
     float          power = 0;   // how much light it throws on the city
+    float          level = 1;   // of all its light, when what is quiet is dimmed
     float          need = 0, work = 0;   // of the whole tower
     Col            hue;         // its own color
     Col            col;         // red while it needs you
@@ -975,6 +976,7 @@ Home homeOf(const Frame& f, const View& v, int index, const Place& p, const std:
     Home           h;
     h.s     = &s;
     h.place = &p;
+    h.level = f.level(index);
     h.there = h.room = 1;
     h.t     = towerOf(p, v, f.W);
     h.o     = outlineOf(h.t, v);
@@ -1114,6 +1116,7 @@ struct Surge {
     V3    at;
     Col   c;
     float age = 0, power = 1;
+    float level = 1;   // that of its tower, all of it for a message
 
     float front(float unit) const { return 2100 * unit * (1 - std::exp(-age * 1.15f)); }
     float lightAt(V3 p, float unit) const
@@ -1130,9 +1133,9 @@ constexpr std::size_t kMostSurges = 6;
 std::vector<Surge> surgesOf(const std::vector<Home>& homes, const std::vector<Beat>& all)
 {
     std::vector<Surge> out;
-    const auto         add = [&](const Home& h, float age, float power, Col c) {
+    const auto         add = [&](const Home& h, float age, float power, Col c, bool message = false) {
         if (age >= 0 && age < 2.6f && power > .05f)
-            out.push_back({h.t.foot, c, age, power});
+            out.push_back({h.t.foot, c, age, power, message ? 1.f : h.level});
     };
     for (const Home& h : homes) {
         if (!h.s)
@@ -1155,7 +1158,7 @@ std::vector<Surge> surgesOf(const std::vector<Home>& homes, const std::vector<Be
     }
     for (const Beat& b : all)
         if (b.kind == EventKind::MessageLands && homes[static_cast<std::size_t>(b.session)].s)
-            add(homes[static_cast<std::size_t>(b.session)], b.age, 1.1f * b.room, kComet);
+            add(homes[static_cast<std::size_t>(b.session)], b.age, 1.1f * b.room, kComet, true);
     const auto left = [](const Surge& q) { return q.power * std::exp(-q.age * 1.5f); };
     std::stable_sort(out.begin(), out.end(), [&](const Surge& a, const Surge& b) { return left(a) > left(b); });
     if (out.size() > kMostSurges)
@@ -1745,6 +1748,7 @@ float clearance(const std::vector<Home>& homes, V3 p, float lot, float unit)
     return high;
 }
 
+// With the level of each home in it.
 Col litAt(const std::vector<Home>& homes, V3 p, float unit)
 {
     Col c;
@@ -1752,7 +1756,7 @@ Col litAt(const std::vector<Home>& homes, V3 p, float unit)
         if (!h.s)
             continue;
         const float r = std::hypot(p.x - h.t.foot.x, p.z - h.t.foot.z) / (330 * unit);
-        c             = c + h.col * (h.power / (1 + r * r * r));
+        c             = c + h.col * (h.power / (1 + r * r * r) * h.level);
     }
     return c;
 }
@@ -1765,19 +1769,22 @@ struct Building {
 void building(Canvas& g, const View& v, const std::vector<Home>& homes, const std::vector<Surge>& surges,
               const Building& b)
 {
-    const Col   l   = litAt(homes, b.p, v.unit);
-    const float far = std::clamp((b.p.z / v.unit - 300) / 6500, 0.f, 1.f);
-    const Col   fog = Col{.0105f, .0024f, .0165f} * (far * .85f);
-    Col         run;
+    // Its own color is quiet, but what falls on it is as bright as where it comes from.
+    const Col     night = kNight * g.level;
+    const Col     l     = litAt(homes, b.p, v.unit);
+    const float   far   = std::clamp((b.p.z / v.unit - 300) / 6500, 0.f, 1.f);
+    const Col     fog   = Col{.0105f, .0024f, .0165f} * (far * .85f) * g.level;
+    const AtLevel full(g, 1);
+    Col           run;
     for (const Surge& s : surges)
         if (const float k = s.lightAt(b.p, v.unit); k > .01f)
-            run = run + s.c * k;
-    block(g, b.p, b.hw, b.hd, v.ground, v.ground - b.h, kNight * .55f + l * .075f + fog + run * .11f,
-          kNight * 1.0f + l * .045f + fog * 1.15f + run * .07f, kNight * 1.7f + l * .005f + fog * 1.3f, 1.7f,
+            run = run + s.c * (k * s.level);
+    block(g, b.p, b.hw, b.hd, v.ground, v.ground - b.h, night * .55f + l * .075f + fog + run * .11f,
+          night * 1.0f + l * .045f + fog * 1.15f + run * .07f, night * 1.7f + l * .005f + fog * 1.3f, 1.7f,
           .13f + .87f * far, 1);
     if (b.p.z < 1500 * v.unit) {
         const V3    f = b.p - kAlong * b.hw - kAcross * b.hd - V3{0, b.h, 0};
-        const Col   c = kNight * 3.4f + l * .05f + run * .75f;
+        const Col   c = night * 3.4f + l * .05f + run * .75f;
         const float w = v.unit * (1 + std::min(1.2f, 2 * (run.r + run.g + run.b)));
         g.line(f, f + kAlong * (2 * b.hw), w, w, c);
         g.line(f, f + kAcross * (2 * b.hd), w, w, c);
@@ -1797,7 +1804,9 @@ Smog smogOf(const Frame& f, const View& v, const Home& h, int k)
     const float x = (k - 1) * 260.f + 170 * std::sin(a + h01(h.s->key + k * 17) * kTau);
     Smog        s;
     s.p   = V3{h.t.foot.x, v.ground, h.t.foot.z} + V3{x, -20, 170.f + 90 * k} * v.unit;
-    s.c   = h.col * (.017f * h.power + .020f * h.beat * h.need) + Col{.0016f, .0010f, .0042f} * h.there;
+    // Drawn at the quiet level like all smog.
+    s.c   = h.col * ((.017f * h.power + .020f * h.beat * h.need) * f.inBackground(h.level)) +
+          Col{.0016f, .0010f, .0042f} * h.there;
     s.c.a = .38f * h.there;
     return s;
 }
@@ -1931,6 +1940,7 @@ struct Road {
     bool  fromA = true;
     float there = 0;
     float warm  = 0;
+    float level = 0;         // of the brightest message on it
 };
 constexpr int kSpans = 36;
 
@@ -1950,7 +1960,7 @@ Curve roadWay(const View& v, const Home& a, const Home& b)
 }
 Curve turned(const Curve& c) { return {c.d, c.c, c.b, c.a}; }
 
-std::vector<Road> roadsOf(const View& v, const std::vector<Home>& homes,
+std::vector<Road> roadsOf(const Frame& f, const View& v, const std::vector<Home>& homes,
                           const std::vector<Flight>& flying)
 {
     std::map<std::pair<int, int>, Road> found;
@@ -1974,6 +1984,7 @@ std::vector<Road> roadsOf(const View& v, const std::vector<Home>& homes,
         const float left = std::clamp((kLinkMs - q.old) / 60'000.f, 0.f, 1.f);
         const float warm = std::max(0.f, 1 - q.old / static_cast<float>(kWarmMs));
         r.there = std::max(r.there, left * std::min(a.there, b.there));
+        r.level = std::max(r.level, flightLevel(f, q));
         // What flies draws its own light until it is there.
         if (!q.flies || q.age >= kFlyMs)
             r.warm = std::max(r.warm, warm * warm);
@@ -1991,6 +2002,7 @@ void span(Canvas& g, const View& v, const std::vector<Home>& homes, const Road& 
     const float on      = r.there * std::clamp(reached * kSpans, 0.f, 1.f);
     if (on < .01f)
         return;
+    const AtLevel level(g, r.level);
     const V3    p = r.way.at(u0), q = r.way.at(u1);
     const V3    side = norm(V3{q.z - p.z, 0, p.x - q.x}) * (15 * v.unit);
     const float u    = v.unit;
@@ -2184,7 +2196,7 @@ void city(Frame& f, const View& v, const std::vector<Home>& homes, const std::ve
     for (int k = 0; k < static_cast<int>(std::size(kSlices)); ++k)
         add(V3{0, 0, kSlices[k].z * v.unit}, 0, Kind::Air, k);
 
-    const std::vector<Road> roads = roadsOf(v, homes, flying);
+    const std::vector<Road> roads = roadsOf(f, v, homes, flying);
     for (std::size_t i = 0; i < roads.size(); ++i)
         for (int k = 0; k < kSpans; ++k)
             add(roads[i].way.at((k + .5f) / kSpans), 0, Kind::Span, static_cast<int>(i), k);
@@ -2217,7 +2229,11 @@ void city(Frame& f, const View& v, const std::vector<Home>& homes, const std::ve
         const auto i = static_cast<std::size_t>(q.i);
         switch (q.kind) {
         case Kind::Building: building(g, v, homes, surges, built[i]); break;
-        case Kind::Tower: tower(f, v, homes[i], q.i, all); break;
+        case Kind::Tower: {
+            const AtLevel level(g, homes[i].level);
+            tower(f, v, homes[i], q.i, all);
+            break;
+        }
         case Kind::Air: air(g, v, q.i); break;
         case Kind::Smog: {
             const Smog s = smogOf(f, v, homes[i], q.k);
@@ -2230,7 +2246,11 @@ void city(Frame& f, const View& v, const std::vector<Home>& homes, const std::ve
             break;
         }
         case Kind::Span: span(g, v, homes, roads[i], q.k); break;
-        case Kind::CometSpan: cometSpan(g, comets[i], q.k, v.unit); break;
+        case Kind::CometSpan: {
+            const AtLevel level(g, 1);
+            cometSpan(g, comets[i], q.k, v.unit);
+            break;
+        }
         case Kind::CometHead:
         case Kind::Leaves:
         case Kind::Arrival: {
@@ -2238,6 +2258,7 @@ void city(Frame& f, const View& v, const std::vector<Home>& homes, const std::ve
             const Key        key  = f.scene.messages[static_cast<std::size_t>(m.index)].key;
             const float      room = roomOf(all, key);
             const FlightTime t    = flightTime(m.age);
+            const AtLevel    level(g, 1);
             if (q.kind == Kind::CometHead)
                 cometHead(g, comets[i], v.unit, key);
             else if (q.kind == Kind::Leaves)
@@ -2268,6 +2289,7 @@ void cables(Frame& f, const View& v, const std::vector<Home>& homes)
         const float there = std::min(std::min(a.card, a.sign) * a.there, std::min(b.card, b.sign) * b.there);
         if (there <= .01f)
             continue;
+        const AtLevel level(f.g, std::max(a.level, b.level));
         const Col   c = (x.sameFile ? kConflict * 1.3f : mix(kMagenta, kPale, .6f) * .30f) * there;
         const float w = (x.sameFile ? 3.f : 2.f) * v.unit;
         const V3    p = a.t.foot - V3{0, a.t.h * .8f, 0}, q = b.t.foot - V3{0, b.t.h * .8f, 0};
@@ -2384,6 +2406,7 @@ void arm(Frame& f, const View& v, const Drawable& d, const Arm& a, const Lit& l,
         const float u = b->age / (call ? .22f : .4f);
         if (u >= 1)
             continue;
+        const AtLevel fresh(g, callLevel(f, d.session, b->age));
         const bool  out = call != agent;
         const float e = call ? u : ease(u), at = out ? e : 1 - e, tail = std::clamp(at + (out ? -.45f : .45f), 0.f, 1.f);
         const V3    p = mix(a.from, a.to, at);
@@ -2501,6 +2524,8 @@ void boards(Frame& f, const View& v, const std::vector<Home>& homes, const std::
             const float room = b ? b->room : 1.f;
             const Place* parent =
                 d.agent < 0 ? nullptr : f.layout.panel(f.scene.agents[static_cast<std::size_t>(d.agent)].key);
+            // What comes and goes is new, like a call.
+            const AtLevel level(f.g, callLevel(f, d.session, gone < 0 ? born : gone));
             if (h.card > .5f)
                 craft(f, v, h, d, parent, born, gone, room, lightOf(f, h, d));
             if (gone < 0 && born >= kFlight && born < kFlight + 1.6f) {
@@ -2518,6 +2543,7 @@ void boards(Frame& f, const View& v, const std::vector<Home>& homes, const std::
 
     // All arms lie behind all boards.
     for (const Drawable& d : panels) {
+        const AtLevel level(f.g, d.level);
         const Lit    l = lightOf(f, home(d), d);
         const Place* parent =
             d.agent < 0 ? nullptr
@@ -2532,6 +2558,7 @@ void boards(Frame& f, const View& v, const std::vector<Home>& homes, const std::
 
     const Facing face(f.g);
     for (const Drawable& d : panels) {
+        const AtLevel level(f.g, d.level);
         const Place& b    = *d.place;
         const Lit    l    = lightOf(f, home(d), d);
         const float  k    = v.grow(b.z);
@@ -2637,18 +2664,21 @@ void messages(const Frame& f, const View& v, std::vector<Home>& homes, const std
 int lights(Frame& f, const View& v, const std::vector<Home>& homes)
 {
     const float K   = f.layout.scale;
-    const auto  add = [&](V3 p, float r, Col c) { f.g.lights.push_back({p * K, r * v.unit * K, c}); };
+    const auto  add = [&](float of, V3 p, float r, Col c) {
+        const AtLevel level(f.g, of);
+        f.g.light(p * K, r * v.unit * K, c);
+    };
     int         n   = 0;
     for (const Home& h : homes) {
         if (!h.s || n >= 24)
             continue;
         const V3 foot{h.t.foot.x, v.ground, h.t.foot.z};
-        add(foot - V3{0, 0, h.t.hd}, 330, h.col * ((.27f - .07f * h.need) * h.power));
+        add(h.level, foot - V3{0, 0, h.t.hd}, 330, h.col * ((.27f - .07f * h.need) * h.power));
         ++n;
     }
     for (const Home& h : homes)
         if (h.s && f.g.lights.size() < 46)
-            add(h.t.roof() + V3{0, h.t.h * .25f, -h.t.hd}, 420,
+            add(h.level, h.t.roof() + V3{0, h.t.h * .25f, -h.t.hd}, 420,
                 h.col * (.16f * h.power + .10f * h.flare + .12f * h.beat * h.need));
     return n;
 }
@@ -2671,13 +2701,14 @@ void constants(Frame& f, const View& v, const std::vector<Home>& homes, const st
             continue;
         const V3    p = (h.t.roof() + V3{0, -1000 * unit, 0}) * K;
         const float k = h.there * (.5f + .8f * h.beat) * (h.wake < 0 ? 1 : 1 - 2 * h.wake);
-        put(row++, p.x, p.y, p.z, k);
+        put(row++, p.x, p.y, p.z, k * f.inBackground(h.level));
         ++columns;
     }
     for (std::size_t i = 0; i < surges.size(); ++i) {
         const Surge& s = surges[i];
         const V3     p = s.at * (1 / unit);
-        put(1 + 2 * i, p.x, p.z, s.front(unit) / unit, s.power * std::exp(-s.age * 1.5f));
+        put(1 + 2 * i, p.x, p.z, s.front(unit) / unit,
+            s.power * std::exp(-s.age * 1.5f) * f.inBackground(s.level));
         put(2 + 2 * i, s.c.r, s.c.g, s.c.b, 0);
     }
     put(0, static_cast<float>(onGround), static_cast<float>(surges.size()), static_cast<float>(columns),
@@ -2702,16 +2733,20 @@ void draw(Frame& f)
     // With a very busy hour only the newest windows are reflected.
     int mirrored = 2500;
     for (const Home& h : homes)
-        if (h.s && h.there > .004f)
+        if (h.s && h.there > .004f) {
+            const AtLevel level(f.g, h.level);
             reflection(f, v, h, mirrored);
+        }
 
     splashes(f.g, v);
     city(f, v, homes, flying, all, surges);
     cables(f, v, homes);
     boards(f, v, homes, all);
     for (const Home& h : homes)
-        if (h.s)
+        if (h.s) {
+            const AtLevel level(f.g, h.level);
             sign(f, v, h);
+        }
 
     stream(f, mix(kMagenta, kPale, .25f) * 1.15f, kPale * .72f);
 }

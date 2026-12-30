@@ -179,6 +179,7 @@ void flightWords(Frame& f, const Message& m, const std::function<V3(float)>& at,
 {
     constexpr std::size_t kLetters = 90;
 
+    const AtLevel level(f.g, 1);
     if (m.past) {
         // At least this large on the screen in every look, whatever its scale. A look
         // without room for words here draws its own.
@@ -242,11 +243,14 @@ void flights(Frame& f, const FlightInk& ink, const std::function<Curve(const Fli
         // only as long as the message has come.
         const float warm = std::max(0.f, 1 - q.old / static_cast<float>(kWarmMs));
         const float hour = 1 - q.old / static_cast<float>(kLinkMs);
-        if (reach > 0)
+        if (reach > 0) {
+            const AtLevel level(g, flightLevel(f, q));
             stroke(g, c, 40, w * .5f, w * .5f, ink.link * hour + ink.cold * (.55f * warm * warm),
                    there, there, 0, reach);
+        }
         if (!q.flies || there <= 0)
             continue;
+        const AtLevel level(g, 1);
 
         constexpr float kChargeGoes = .1f, kWordsGo = .2f;   // seconds
         const float     room        = there * roomOf(all, m.key);
@@ -279,6 +283,7 @@ void conflicts(Frame& f, Col calm, const std::function<Curve(int a, int b)>& pat
         const Col   k     = (x.sameFile ? kConflict : calm) * there;
         const float w     = x.sameFile ? 2.2f : 1.2f;
         const auto  run   = static_cast<float>(std::fmod(f.t * .6, 1.0));
+        const AtLevel level(f.g, std::max(f.level(x.a), f.level(x.b)));
         for (int i = 0; i < kDashes; ++i) {
             const float s = (i + run) / kDashes;
             stroke(f.g, c, 1, w, w, k, 1, 1, s, std::min(1.f, s + .012f));
