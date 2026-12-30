@@ -66,7 +66,7 @@ constexpr std::array<Tier, 12> kTiers{{
 
 float lathHeight(int rows)
 {
-    return rows == 0 ? 37.f : std::max(28 + static_cast<float>(rows - 1) * kLine + 8, 60.f);
+    return rows == 0 ? 49.f : std::max(28 + static_cast<float>(rows - 1) * kLine + 8, 60.f);
 }
 
 struct Stack {
@@ -653,8 +653,13 @@ void Picture::words(const Core& k, const Place& p, int i, V3 corner)
         g_.still          = true;
         const float w     = g_.text(Font::DinBold, kSmallName * px, put(left, 28), k.dir, k.down, name, s.name, nameW * px) / px;
         g_.still          = false;
-        const float w2 = g_.text(Font::DinBold, kState * px, put(left + w + 16, 28), k.dir, k.down, state, text, stateW * px) / px;
-        col            = std::max(left + w + 16 + w2, wide * .42f);
+        if (waits && !s.attention.empty()) {
+            // The red question says that it waits, and needs the room of the words for that.
+            col = left + w - 10;
+        } else {
+            const float w2 = g_.text(Font::DinBold, kState * px, put(left + w + 16, 28), k.dir, k.down, state, text, stateW * px) / px;
+            col            = std::max(left + w + 16 + w2, wide * .42f);
+        }
     } else {
         const float most  = (col - left) * px;
         const int   lines = fit >= 4 ? 2 : 1;
@@ -678,8 +683,18 @@ void Picture::words(const Core& k, const Place& p, int i, V3 corner)
     const Text& call   = waits ? s.attention : s.awaits;
     const auto  shared = sharedWith(i);
     const int   rows   = std::max(fit, 1);
-    // What it asks for comes first, then a file in two hands, then the terminal.
-    const int   extra = std::min(rows, (call.empty() ? 0 : 1) + (shared.file.empty() ? 0 : 1));
+    // What it asks for comes first, in as many lines as it needs, then a file in two hands,
+    // then the terminal. Even a lath of one row has two lines for a question.
+    std::vector<Text> asks;
+    if (waits)
+        asks = wrap(g_.metrics(), Font::DinBold, kState * px, call, maxW, std::max(rows, 2));
+    else if (!call.empty())
+        asks.push_back(call);
+    const int  used       = static_cast<int>(asks.size());
+    const bool showShared = !shared.file.empty() && rows > used;
+    const int  extra      = std::min(rows, used + (showShared ? 1 : 0));
+    if (used > rows)
+        y0 = 24;
     int         got   = 0;
     if (rows > extra) {
         const AtLevel at(g_, panel);
@@ -687,7 +702,7 @@ void Picture::words(const Core& k, const Place& p, int i, V3 corner)
                        {tint({.60f, .92f, 1.0f, 0}, panel), tint({.60f, .70f, .78f, 0}, panel), tint({.36f, .46f, .54f, 0}, panel)});
     }
     const auto next = [&] { return put(x0, y0 + static_cast<float>(got++) * kLine + 1); };
-    if (!shared.file.empty() && (call.empty() || rows > 1)) {
+    if (showShared) {
         // Both parts are cut when there is little room, so that neither is lost.
         const Col   amber = tint({1.15f, .52f, .10f, 0}, level);
         const V3    o     = next();
@@ -695,9 +710,9 @@ void Picture::words(const Core& k, const Place& p, int i, V3 corner)
         const float w     = g_.text(Font::DinBold, kState * px, o, k.dir, k.down, amber, shared.file, maxW - by - space);
         g_.text(Font::DinBold, kState * px, o + k.dir * (w + space), k.dir, k.down, amber, shared.by, maxW - w - space);
     }
-    if (!call.empty())
+    for (const Text& t : asks)
         g_.text(Font::DinBold, kState * px, next(), k.dir, k.down,
-                waits ? Col{1.7f, .16f, .11f, 0} * ink : tint({.48f, .72f, .86f, 0}, level), call, maxW);
+                waits ? Col{1.7f, .16f, .11f, 0} * ink : tint({.48f, .72f, .86f, 0}, level), t, maxW);
     g_.busy = false;
 }
 
