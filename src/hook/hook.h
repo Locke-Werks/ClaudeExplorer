@@ -40,7 +40,8 @@ namespace cx::hook {
 //   event    the hook_event_name, verbatim
 //   session  session_id
 //   cwd      the session's working directory
-//   tool     tool_name, on PreToolUse and PostToolUse; absent otherwise
+//   tool     tool_name, on PreToolUse and PostToolUse; absent otherwise, but
+//            for two of wethook's events below
 //   detail   what the canvas should show, by event:
 //              SessionStart       source ("startup", "resume", "compact")
 //              UserPromptSubmit   the prompt, first line, cut to fit
@@ -50,6 +51,12 @@ namespace cx::hook {
 //              SubagentStart      empty; agentType carries it
 //              SubagentStop       empty
 //              SessionEnd         reason
+//            and from wethook only:
+//              PermissionRequest  as PreToolUse; tool is tool_name
+//              PreCompact         trigger ("manual", "auto")
+//              Elicitation        message; tool is mcp_server_name
+//              ConfigChange       file_path, or source when there is none
+//              TeammateIdle       teammate_name
 //   text     PreToolUse only: claude::toolText of tool_input, the whole call
 //            on one line, for the tool log. Absent from lines an older
 //            cxhook wrote, where a reader falls back to detail.

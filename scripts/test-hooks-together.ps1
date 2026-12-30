@@ -49,8 +49,11 @@ New-Item -ItemType Directory -Force -Path $Scratch | Out-Null
 $base = Join-Path (Resolve-Path $Scratch).Path "together-$(Get-Date -Format yyyyMMdd-HHmmss)-$(Get-Random)"
 New-Item -ItemType Directory -Path $base | Out-Null
 
-$eventCount = 9
-$marker     = @{ cx = '_claudeexplorer'; wet = '_wetware' }
+$nine       = 'SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Notification',
+              'Stop', 'SubagentStart', 'SubagentStop', 'SessionEnd'
+$events     = @{ cx  = $nine
+                 wet = $nine + @('PermissionRequest', 'PreCompact', 'Elicitation', 'ConfigChange', 'TeammateIdle') }
+$marker    = @{ cx = '_claudeexplorer'; wet = '_wetware' }
 $file       = @{ cx = 'cxhook.exe';      wet = 'wethook.exe' }
 
 $failures = New-Object System.Collections.Generic.List[string]
@@ -133,6 +136,12 @@ function Get-Rest($doc) {
 }
 
 function CountLines([string] $text) { if ($text) { @($text -split "`n").Count } else { 0 } }
+
+# One entry for each event of that app, and none for another event.
+function Test-Whole([string] $entries, [string] $who) {
+    $names = @($entries -split "`n" | ForEach-Object { ($_ -split ' ')[0] })
+    -not (Compare-Object $events[$who] $names)
+}
 
 # ------------------------------------------------------------------ the seeds
 
@@ -217,7 +226,7 @@ function Test-Pair([string] $label, [string] $a, [string[]] $exeA, [string] $b, 
         $doc  = Read-Doc
         $ofA  = Get-Entries $doc $a
         Check 'install A works'                       { $code -eq 0 }
-        Check 'install A writes one entry per event'  { (CountLines $ofA) -eq $eventCount }
+        Check 'install A writes one entry per event'  { Test-Whole $ofA $a }
         Check 'install A leaves older entries of B'   { (Get-Entries $doc $b) -ceq $oldB }
         Check 'install A leaves the rest'             { (Get-Rest $doc) -ceq $rest }
         $onlyA = Read-Bytes
@@ -226,7 +235,7 @@ function Test-Pair([string] $label, [string] $a, [string[]] $exeA, [string] $b, 
         $doc = Read-Doc
         $ofB = Get-Entries $doc $b
         Check 'install B works'                       { $code -eq 0 }
-        Check 'install B writes one entry per event'  { (CountLines $ofB) -eq $eventCount }
+        Check 'install B writes one entry per event'  { Test-Whole $ofB $b }
         Check 'install B leaves A'                    { (Get-Entries $doc $a) -ceq $ofA }
         Check 'install B leaves the rest'             { (Get-Rest $doc) -ceq $rest }
 
@@ -238,7 +247,7 @@ function Test-Pair([string] $label, [string] $a, [string[]] $exeA, [string] $b, 
         Invoke-Hook $exeA[1] install
         $doc   = Read-Doc
         $moved = Get-Entries $doc $a
-        Check 'update A to another folder moves it'   { (CountLines $moved) -eq $eventCount -and $moved -cne $ofA }
+        Check 'update A to another folder moves it'   { (Test-Whole $moved $a) -and $moved -cne $ofA }
         Check 'update A leaves B'                     { (Get-Entries $doc $b) -ceq $ofB }
         Check 'update A leaves the rest'              { (Get-Rest $doc) -ceq $rest }
 
@@ -292,8 +301,49 @@ function Test-Pair([string] $label, [string] $a, [string[]] $exeA, [string] $b, 
         Invoke-Hook $exeA[0] uninstall
         Check 'remove A leaves it'         { (Get-Entries (Read-Doc) $b) -ceq $entry }
         Invoke-Hook $exeB[0] install
-        Check 'install B replaces it'      { (CountLines (Get-Entries (Read-Doc) $b)) -eq $eventCount }
+        Check 'install B replaces it'      { Test-Whole (Get-Entries (Read-Doc) $b) $b }
     }
+}
+
+# A wethook that registered nine events, beside cxhook, updated to one that
+# registers more. The plain seed has somebody else's PreCompact in it.
+function Test-Older([string] $label, [string] $wetExe, [string] $cxExe) {
+    $script:case = $label
+    Set-Root ($label -replace '\W+', '-') $plain
+    $rest = Get-Rest (Read-Doc)
+    Invoke-Hook $cxExe install
+    Invoke-Hook $wetExe install
+    $doc   = Read-Doc
+    $ofCx  = Get-Entries $doc 'cx'
+    $ofWet = Get-Entries $doc 'wet'
+    foreach ($name in $events.wet | Where-Object { $_ -notin $events.cx }) {
+        $kept = @(@($doc['hooks'][$name]) | Where-Object { (Get-Owner @($_['hooks'])[0]) -ne 'wet' })
+        if ($kept.Count) { $doc['hooks'][$name] = $kept } else { $doc['hooks'].Remove($name) }
+    }
+    Set-Root ($label -replace '\W+', '-') ($doc | ConvertTo-Json -Depth 50)
+    Check 'the older file has nine of each' {
+        (CountLines (Get-Entries (Read-Doc) 'wet')) -eq 9 -and (CountLines (Get-Entries (Read-Doc) 'cx')) -eq 9
+    }
+
+    Invoke-Hook $wetExe status
+    Check 'wethook says what is missing' { $said -match '(?m)^  missing\s+PermissionRequest, PreCompact, Elicitation, ConfigChange, TeammateIdle\s*$' }
+    Invoke-Hook $cxExe status
+    Check 'cxhook misses nothing'        { $said -notmatch 'missing' }
+
+    Invoke-Hook $wetExe install
+    $doc = Read-Doc
+    Check 'install completes wethook'    { $code -eq 0 -and (Test-Whole (Get-Entries $doc 'wet') 'wet') }
+    Check 'its entries are the usual ones' {
+        -not (Compare-Object ($ofWet -split "`n") ((Get-Entries $doc 'wet') -split "`n"))
+    }
+    Check 'it leaves cxhook'             { (Get-Entries $doc 'cx') -ceq $ofCx }
+    Check 'it leaves the rest'           { (Get-Rest $doc) -ceq $rest }
+
+    Invoke-Hook $wetExe uninstall
+    $doc = Read-Doc
+    Check 'uninstall takes all of wethook' { -not (Get-Entries $doc 'wet') }
+    Check 'uninstall leaves cxhook'        { (Get-Entries $doc 'cx') -ceq $ofCx }
+    Check 'uninstall leaves the rest'      { (Get-Rest $doc) -ceq $rest }
 }
 
 $had    = $env:CX_HOOK_ROOT
@@ -304,6 +354,7 @@ try {
 
     Test-Pair 'cxhook then wethook' 'cx' $cx 'wet' $wet
     Test-Pair 'wethook then cxhook' 'wet' $wet 'cx' $cx
+    Test-Older 'wethook of nine events' $wet[0] $cx[0]
 
     $version = $null
     if ($Released -and (Test-Path $Released)) {

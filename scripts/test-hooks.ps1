@@ -12,7 +12,7 @@
 
     The seed file is deliberately not empty. It carries a hook belonging to
     somebody else and a handful of unrelated top-level keys, because the failure
-    worth catching is not "did it write nine entries", it is "did it write nine
+    worth catching is not "did it write its entries", it is "did it write its
     entries and quietly drop everything around them".
 
     scripts/test-hooks-together.ps1 checks that the two leave each other alone.
@@ -58,6 +58,8 @@ $expectedEvents = @(
     'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse',
     'Notification', 'Stop', 'SubagentStart', 'SubagentStop'
 )
+$wetwareEvents = @('PermissionRequest', 'PreCompact', 'Elicitation', 'ConfigChange', 'TeammateIdle')
+if ($Product -eq 'Wetware') { $expectedEvents += $wetwareEvents }
 
 # A new one for each run, left there for a look at what a failed check saw.
 $root = Join-Path (Get-Location).Path "build\test-hooks\$program-$(Get-Date -Format yyyyMMdd-HHmmss)-$(Get-Random)"
@@ -141,9 +143,9 @@ try {
     Check 'install kept unrelated top-level keys' {
         $doc.model -eq 'opus' -and $doc.permissions.defaultMode -eq 'plan'
     }
-    Check 'every expected event is registered' {
+    Check 'exactly the expected events are registered' {
         $have = $doc.hooks.PSObject.Properties.Name
-        -not ($expectedEvents | Where-Object { $_ -notin $have })
+        -not (Compare-Object $expectedEvents $have)
     }
     Check 'a backup was written' { Test-Path "$settings$backup" }
 
@@ -222,7 +224,32 @@ try {
     Check 'collapsing still spared the other hook' { (Theirs $doc) -eq 1 }
 
     $out = & $Exe status 2>&1 | Out-String
-    Check 'status reports installed' { $out -match 'installed' -and $out -notmatch 'not installed' }
+    Check 'status reports installed' { $out -match 'installed' -and $out -notmatch 'not installed|missing' }
+
+    if ($Product -eq 'Wetware') {
+        # What 1.2.0 left behind: its nine events and none of the later five.
+        $whole = Get-Content $settings -Raw
+        $doc   = $whole | ConvertFrom-Json
+        foreach ($name in $wetwareEvents) { $doc.hooks.PSObject.Properties.Remove($name) }
+        Set-Content -Path $settings -Value ($doc | ConvertTo-Json -Depth 12) -Encoding utf8
+        Check 'the older registration has nine entries' { (Ours $doc) -eq 9 }
+
+        $out = & $Exe status 2>&1 | Out-String
+        Check 'status names the events an older registration lacks' {
+            $out -match "(?m)^  missing\s+$($wetwareEvents -join ', ')\s*$" -and $out -match 'wethook install'
+        }
+        & $Exe install | Out-Null
+        $doc = Get-Content $settings -Raw | ConvertFrom-Json
+        Check 'install completes an older registration' {
+            (Ours $doc) -eq $expectedEvents.Count -and
+            -not (Compare-Object $expectedEvents $doc.hooks.PSObject.Properties.Name)
+        }
+        Check 'completing changed nothing else' {
+            ($doc | ConvertTo-Json -Depth 12) -ceq ($whole | ConvertFrom-Json | ConvertTo-Json -Depth 12)
+        }
+        $out = & $Exe status 2>&1 | Out-String
+        Check 'status has nothing missing after that' { $out -notmatch 'missing' }
+    }
 
     # --- the receiver ------------------------------------------------------
     $payload = '{"hook_event_name":"PreToolUse","session_id":"test-session",' +
@@ -247,6 +274,71 @@ try {
     if (Test-Path $log) {
         $line = (Get-Content $log -Tail 1 | ConvertFrom-Json)
         Check 'a wakeup carries its delay' { $line.ttl -eq 1200000 }
+    }
+
+    # The events only Wetware registers. cxhook never gets them, and if it did its
+    # line would have neither tool nor detail.
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    function Send([string] $json) {
+        $info = [Diagnostics.ProcessStartInfo]::new($Exe)
+        $info.UseShellExecute        = $false
+        $info.RedirectStandardInput  = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError  = $true
+        $info.StandardInputEncoding  = $utf8
+        $p = [Diagnostics.Process]::Start($info)
+        $p.StandardInput.Write($json)
+        $p.StandardInput.Close()
+        $printed = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd()
+        $p.WaitForExit()
+        [pscustomobject]@{ Code = $p.ExitCode; Printed = $printed }
+    }
+    $wide = [string][char]0x4E2D   # three bytes, so a cut at 120 after one letter falls inside one
+    $cases = @(
+        @{ event = 'PermissionRequest'; tool = 'Bash'; detail = 'git push'
+           fields = @{ tool_name = 'Bash'; tool_input = @{ command = 'git push'; description = 'Push' } } }
+        @{ event = 'PermissionRequest'; tool = 'Bash'; detail = "x$($wide * 39) ..."
+           fields = @{ tool_name = 'Bash'; tool_input = @{ command = "x$($wide * 80)" } } }
+        @{ event = 'PreCompact'; detail = 'auto'; fields = @{ trigger = 'auto'; custom_instructions = $null } }
+        @{ event = 'PreCompact'; detail = 'manual'; fields = @{ trigger = 'manual'; custom_instructions = 'short' } }
+        @{ event = 'Elicitation'; tool = 'my-server'; detail = 'Your name?'
+           fields = @{ mcp_server_name = 'my-server'; message = 'Your name?'; mode = 'form' } }
+        @{ event = 'Elicitation'; tool = 'my-server'; detail = 'First ...'
+           fields = @{ mcp_server_name = 'my-server'; message = "First`nsecond" } }
+        @{ event = 'Elicitation'; tool = 'my-server'; detail = "x$($wide * 39) ..."
+           fields = @{ mcp_server_name = 'my-server'; message = "x$($wide * 80)" } }
+        @{ event = 'ConfigChange'; detail = 'C:\p\settings.json'
+           fields = @{ source = 'project_settings'; file_path = 'C:\p\settings.json' } }
+        @{ event = 'ConfigChange'; detail = 'user_settings'; fields = @{ source = 'user_settings' } }
+        @{ event = 'TeammateIdle'; detail = 'researcher'; agent = 'a1'
+           fields = @{ teammate_name = 'researcher'; team_name = 'session-1'; agent_id = 'a1' } }
+        # Fields that are missing or of another kind are left out, not a failure.
+        @{ event = 'PermissionRequest'; fields = @{ tool_input = 7 } }
+        @{ event = 'Elicitation'; fields = @{ message = @{ a = 1 } } }
+    )
+    $number = 0
+    foreach ($c in $cases) {
+        $number++
+        $name = "$($c.event) ($number)"
+        $sent = @{ hook_event_name = $c.event; session_id = 'test-session'; cwd = 'C:\tmp' } + $c.fields
+        $had  = @(Get-Content $log).Count
+        $r    = Send ($sent | ConvertTo-Json -Depth 5 -Compress)
+        Check "$name exits 0 and prints nothing" { $r.Code -eq 0 -and $r.Printed -eq '' }
+
+        $want = [ordered]@{ event = $c.event; session = 'test-session'; cwd = 'C:\tmp' }
+        if ($Product -eq 'Wetware') {
+            if ($c.tool)   { $want.tool   = $c.tool }
+            if ($c.detail) { $want.detail = $c.detail }
+        }
+        if ($c.agent) { $want.agent = $c.agent }
+        # Strict, so that half a character is an error and not a replacement.
+        $lines = @([Text.UTF8Encoding]::new($false, $true).GetString([IO.File]::ReadAllBytes($log)).TrimEnd("`n") -split "`n")
+        Check "$name writes the line it should" {
+            $line = $lines[-1] | ConvertFrom-Json
+            $line.PSObject.Properties.Remove('ts')
+            $lines.Count -eq $had + 1 -and
+            ($line | ConvertTo-Json -Compress) -ceq ($want | ConvertTo-Json -Compress)
+        }
     }
 
     # Garbage on stdin is a dropped line, never a non-zero exit: Claude Code

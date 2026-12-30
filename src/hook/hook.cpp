@@ -356,6 +356,30 @@ void rotateIfFull(const fs::path& log)
     CloseHandle(h);
 }
 
+#ifdef CX_HOOK_WETWARE
+// The events only Wetware registers. Not in cxhook at all, so that its line for
+// any payload stays what it was.
+void wetwareFields(const std::string& event, const json::Value& payload,
+                   std::string* tool, std::string* detail)
+{
+    if (event == "PermissionRequest") {
+        *tool   = stringField(&payload, "tool_name");
+        *detail = recutSummary(claude::toolSummary(*tool, payload.find("tool_input")));
+    } else if (event == "PreCompact") {
+        *detail = oneLine(stringField(&payload, "trigger"), kDetailChars);
+    } else if (event == "Elicitation") {
+        *tool   = stringField(&payload, "mcp_server_name");
+        *detail = oneLine(stringField(&payload, "message"), kDetailChars);
+    } else if (event == "ConfigChange") {
+        *detail = oneLine(stringField(&payload, "file_path"), kDetailChars);
+        if (detail->empty())
+            *detail = oneLine(stringField(&payload, "source"), kDetailChars);
+    } else if (event == "TeammateIdle") {
+        *detail = oneLine(stringField(&payload, "teammate_name"), kDetailChars);
+    }
+}
+#endif
+
 int receiveBody()
 {
     // Nothing is on stdin when a person types `cxhook` at a prompt, and the
@@ -386,7 +410,7 @@ int receiveBody()
     const bool preTool  = event == "PreToolUse";
     const bool postTool = event == "PostToolUse";
 
-    const std::string tool =
+    std::string tool =
         (preTool || postTool) ? stringField(&payload, "tool_name") : std::string();
 
     // PostToolUse is registered for one field and is dropped here without it.
@@ -432,6 +456,10 @@ int receiveBody()
         detail = oneLine(stringField(&payload, "message"), kDetailChars);
     else if (event == "SessionEnd")
         detail = oneLine(stringField(&payload, "reason"), kDetailChars);
+#ifdef CX_HOOK_WETWARE
+    else
+        wetwareFields(event, payload, &tool, &detail);
+#endif
     // Stop carries nothing of its own: the card keeps whatever came before it.
 
     std::vector<std::pair<std::string, json::Value>> record;
@@ -553,29 +581,23 @@ int receive()
 
 // ------------------------------------------------------------- registration
 
-// Every event install registers. PostToolUse is here for exactly one field and
-// writes nothing without it, which is what makes it affordable: a tool that has
-// already returned is the previous state of the card, and registering it to
-// mirror every call would double the write rate on the busiest event there is.
-// The receiver drops a PostToolUse carrying no background task id before it
-// opens anything, so the common case costs a parse and a lookup and the log
-// grows by one line per background shell rather than one per tool call.
+// Every event install registers.
 //
-// That field is the only place the id of a background shell or a monitor
-// appears. Claude Code returns it to the model and writes the task's output to
-// a file named after it, and nothing in the PreToolUse payload predicts it, so
-// without this the node explorer can see a shell running and never say which
-// command it is.
+// PostToolUse is here for one field, the id of a background shell or a monitor,
+// which appears nowhere else. The receiver drops one without it before it opens
+// anything, so the log grows by a line per background task and not by a second
+// line per tool call.
 //
-// SubagentStart and SubagentStop are the exception to that reasoning, and the
-// only pair that is. They are the sole thing on the machine that says a
-// subagent ended: the meta file Claude Code writes when one spawns is never
-// rewritten, so without SubagentStop a subagent can be seen to start and never
-// to finish. Two lines per subagent is nothing beside the tool calls it makes
-// in between.
+// SubagentStop is the only thing on the machine that says a subagent ended: the
+// meta file Claude Code writes when one spawns is never rewritten.
+//
+// The last five are Wetware's alone. Claude Explorer has no use for them, and
+// its list is on people's machines. All of them but PermissionRequest can stop
+// something with an exit code of 2, and all five read stdout, so for them too
+// the receiver exits 0 and prints nothing.
 //
 // Adding to this list makes an existing registration incomplete rather than
-// wrong, which `cxhook status` reports and `cxhook install` repairs in place.
+// wrong, which status reports and install repairs in place.
 constexpr const char* kEvents[] = {
     "SessionStart",
     "UserPromptSubmit",
@@ -586,6 +608,13 @@ constexpr const char* kEvents[] = {
     "SubagentStart",
     "SubagentStop",
     "SessionEnd",
+#ifdef CX_HOOK_WETWARE
+    "PermissionRequest",
+    "PreCompact",
+    "Elicitation",
+    "ConfigChange",
+    "TeammateIdle",
+#endif
 };
 
 // Seconds. Long enough for a cold open of a file on a slow disk, short enough
