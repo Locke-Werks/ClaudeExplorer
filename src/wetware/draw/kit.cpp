@@ -147,7 +147,9 @@ std::vector<Flying> flying(const Frame& f, float after)
 {
     std::vector<Flying> out;
     for (const Flight& q : flightsOf(f))
-        if (q.flies && q.age < kFlyMs + static_cast<std::int64_t>(after * 1000))
+        // Not Flight::flies, which ends with the rings of the present looks.
+        if (f.scene.messages[static_cast<std::size_t>(q.index)].seenMs != 0 &&
+            q.age < kFlyMs + static_cast<std::int64_t>(after * 1000))
             out.push_back({&f.scene.messages[static_cast<std::size_t>(q.index)], q, flightTime(q.age)});
     return out;
 }
