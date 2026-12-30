@@ -45,11 +45,13 @@ struct Layout {
     float              ui = 1;         // the scaling of the monitor, 1.5 is 150 percent
     std::vector<Place> sessions;
     std::vector<Place> panels;
+    std::vector<Place> nodes;       // of Scene::nodes, the look's own choice, by key
     std::vector<float> extra;       // the look's own, not blended
     bool               complete = false;
 
     const Place* session(Key k) const;
     const Place* panel(Key k) const;
+    const Place* node(Key k) const;
 };
 
 // A panel that wants a place, made by the core from the scene, the look's
@@ -99,7 +101,8 @@ struct LayoutTask {
     // The height of the stream at the top, in pixels. It covers the left 75
     // percent of the picture. No text may be there.
     static constexpr float kStreamH = 236;   // at 100 percent
-    float                  streamH() const { return kStreamH * ui; }
+    bool                   stream = true;   // Look::stream
+    float                  streamH() const { return stream ? kStreamH * ui : 0; }
 };
 
 struct Look;
@@ -163,6 +166,9 @@ struct Look {
     std::span<const std::uint8_t> background;
     // For a look with solids, see draw/kit.h.
     LookShaders shaders = {};
+    // Whether it draws the stream of calls at the top. One that shows every call where it
+    // happened does not need it, and has the room for itself.
+    bool stream = true;
 };
 
 // All of them, in the order of the menu. The first one is the default.

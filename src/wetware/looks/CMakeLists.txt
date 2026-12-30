@@ -8,7 +8,8 @@ include(Shaders)
 #                  with #define WET_BENDS as well  kVsSolid_<id>, kVsShadow_<id>
 #   bg.hlsl        psBackground                   kBg_<id>
 #   bake.hlsl      psBake, for Solids::bakes      kBake_<id>
-set(WETWARE_LOOKS "cortex;substrate;orrery;cerebrum;arcology;slipstream;ridgeline;abyss;classic;datum;kiln;quipu;intaglio;firn;meniscus;counterpoise;catalogue;telex" CACHE STRING
+# Every other .cpp in that folder is a part of the look as well.
+set(WETWARE_LOOKS "cortex;substrate;orrery;cerebrum;arcology;slipstream;ridgeline;abyss;classic;symbiont" CACHE STRING
     "Which looks to build, for work on one of them")
 
 set(_sources looks.cpp)
@@ -19,6 +20,8 @@ foreach(_id IN LISTS WETWARE_LOOKS)
         continue()
     endif()
     list(APPEND _sources "look_${_id}.cpp")
+    file(GLOB _parts CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${_id}/*.cpp")
+    list(APPEND _sources ${_parts})
     list(APPEND _defines "WET_LOOK_${_id}")
 endforeach()
 

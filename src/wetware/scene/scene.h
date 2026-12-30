@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -188,7 +189,10 @@ enum class EventKind {
     MessageLaunches,    // the delivery is confirmed
     MessageLands,       // kFlyMs later; may lie in the future
     MessageFails,       // it was called and will not arrive
+
+    kKinds   // a new one goes before this, and test_symbiont asks for its sign
 };
+inline constexpr int kEventKinds = static_cast<int>(EventKind::kKinds);
 
 struct Event {
     EventKind    kind = EventKind::CallStarts;
@@ -202,6 +206,92 @@ struct Event {
 
 // Events stay in the scene this long, so that a look can let them ring out.
 inline constexpr std::int64_t kEventMs = 12'000;
+
+// What a Node stands for. A call goes by the family of its tool, the rest by the
+// record it comes from. A tool or a record that nobody has a case for is Tool or
+// Other and says its own name, so nothing is left out in silence.
+//
+// The table of where each one comes from is in
+// docs/superpowers/specs/2026-12-30-wetware-symbiont.md. A new one goes before
+// kKinds; test_symbiont fails until the look has a form for it.
+enum class NodeKind {
+    // Calls.
+    Read,         // Read, NotebookRead
+    Edit,         // Edit, MultiEdit, NotebookEdit
+    Write,
+    Search,       // Grep, Glob, LSP, ToolSearch
+    Shell,        // Bash, PowerShell in the foreground
+    Background,   // the same in the background: runs on after its call returned
+    Monitor,
+    Web,          // WebFetch, WebSearch, a browser
+    Mcp,          // a tool of an MCP server
+    Skill,        // and slash commands
+    Spawn,        // Agent, Task, Workflow
+    Send,         // SendMessage, SendUserFile, PushNotification
+    Tasks,        // TaskCreate, TaskUpdate, TodoWrite and the like
+    Plan,         // EnterPlanMode, ExitPlanMode
+    Question,     // AskUserQuestion
+    Wakeup,       // ScheduleWakeup, CronCreate and the like
+    Tool,         // any other
+
+    // What is said.
+    Prompt,       // from the user
+    Queued,       // typed while it worked
+    Told,         // a turn that something else began: a message, a task that ended
+    Says,         // text of the assistant
+    Thinks,
+
+    // What happens to the session.
+    Starts,       // started, resumed, cleared, forked
+    TurnEnds,
+    Notice,       // Claude Code's own notification
+    Permission,   // asks whether it may
+    Denied,
+    Interrupt,
+    Error,        // of the API: overloaded, refused, cut off
+    Compaction,
+    Model,        // another model or effort
+    Mode,         // permission mode
+    Hook,         // a hook that failed, blocked or added something
+    Context,      // instructions, memory, files and reminders that were put in
+    FileChange,   // a file changed outside of its own calls
+    Place,        // another working directory
+    Config,       // a settings file changed
+    Elicit,       // an MCP server asks the user
+    Other,        // a record of a kind that is not known
+
+    kKinds
+};
+
+inline constexpr std::size_t kMostNodes = 900;
+inline constexpr int         kNodeKinds = static_cast<int>(NodeKind::kKinds);
+
+enum class Outcome {
+    None,      // nothing to wait for: a record that is only a moment
+    Running,
+    Done,
+    Failed,
+    Unknown,   // a call whose end no record tells
+};
+
+// One thing that a session did or that happened to it. Every record of the last hour
+// has one, so this is the whole of what is known, as Scene::calls is of calls alone.
+struct Node {
+    Key          key     = 0;    // of a call the same as Work::key of its tool box
+    NodeKind     kind    = NodeKind::Other;
+    int          session = -1;   // always valid
+    int          agent   = -1;   // the subagent that did it, while it is here
+    Text         name;           // short: "Bash", "prompt", "thinking"
+    Text         object;         // what it is about: a file name, the first words. May be empty
+    Outcome      outcome = Outcome::None;
+    std::int64_t atMs    = 0;
+    std::int64_t endMs   = 0;    // of its result, 0 when there is none
+    // When the scene first had it and its end, as for Message: motion counts from
+    // here. 0 when that happened unseen.
+    std::int64_t seenMs    = 0;
+    std::int64_t endSeenMs = 0;
+    int          work = -1;      // into Scene::work: the shell or monitor it started, while that runs
+};
 
 struct Scene {
     std::int64_t madeMs = 0;
@@ -217,6 +307,9 @@ struct Scene {
     std::vector<Call>     calls;
     std::vector<Message>  messages;
     std::vector<Conflict> conflicts;
+
+    // Of the last hour, oldest first. At most kMostNodes for one session, the youngest.
+    std::vector<Node> nodes;
 
     // Of the last kEventMs, by time. None from before quietBeforeMs.
     std::vector<Event> events;

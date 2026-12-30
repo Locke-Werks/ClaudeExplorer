@@ -22,6 +22,12 @@ const Place* find(const std::vector<Place>& in, Key k)
 
 const Place* Layout::session(Key k) const { return find(sessions, k); }
 const Place* Layout::panel(Key k) const { return find(panels, k); }
+const Place* Layout::node(Key k) const
+{
+    const auto at = std::lower_bound(nodes.begin(), nodes.end(), k,
+                                     [](const Place& p, Key key) { return p.key < key; });
+    return at != nodes.end() && at->key == k ? &*at : nullptr;
+}
 
 const Place* LayoutTask::kept(const Wanted& w) const
 {
@@ -220,6 +226,7 @@ Layout findLayout(const Look& look, const Scene& scene, const Metrics& metrics, 
         task.H        = H;
         task.ui       = ui;
         task.size     = look.size;
+        task.stream   = look.stream;
         task.sessions = live;
         task.wanted   = std::move(list);
         task.shrink   = shrink;
@@ -231,6 +238,8 @@ Layout findLayout(const Look& look, const Scene& scene, const Metrics& metrics, 
         out.H      = H;
         out.ui     = ui;
         const bool ok = look.layout(task, out);
+        std::sort(out.nodes.begin(), out.nodes.end(),
+                  [](const Place& a, const Place& b) { return a.key < b.key; });
         atFloor       = task.atFloor;
         out.complete  = ok;
         return ok;
@@ -311,10 +320,10 @@ Layout blend(const Layout& from, const Layout& to, float u)
     const float ka = from.scale / scale, kb = to.scale / scale;
     const auto  m = [u](float a, float b) { return a + (b - a) * u; };
 
-    const auto on = [&](const std::vector<Place>& a, const std::vector<Place>& b) {
+    const auto on = [&](const std::vector<Place>& b, const auto& before) {
         std::vector<Place> r = b;
         for (Place& p : r) {
-            const Place* o = find(a, p.key);
+            const Place* o = before(p.key);
             if (!o) {
                 p.x *= kb;
                 p.y *= kb;
@@ -336,8 +345,9 @@ Layout blend(const Layout& from, const Layout& to, float u)
 
     Layout r   = to;
     r.scale    = scale;
-    r.sessions = on(from.sessions, to.sessions);
-    r.panels   = on(from.panels, to.panels);
+    r.sessions = on(to.sessions, [&](Key key) { return from.session(key); });
+    r.panels   = on(to.panels, [&](Key key) { return from.panel(key); });
+    r.nodes    = on(to.nodes, [&](Key key) { return from.node(key); });
     return r;
 }
 

@@ -33,32 +33,8 @@ std::span<const Look* const> looks()
 #ifdef WET_LOOK_classic
         &kClassic,
 #endif
-#ifdef WET_LOOK_datum
-        &kDatum,
-#endif
-#ifdef WET_LOOK_kiln
-        &kKiln,
-#endif
-#ifdef WET_LOOK_quipu
-        &kQuipu,
-#endif
-#ifdef WET_LOOK_intaglio
-        &kIntaglio,
-#endif
-#ifdef WET_LOOK_firn
-        &kFirn,
-#endif
-#ifdef WET_LOOK_meniscus
-        &kMeniscus,
-#endif
-#ifdef WET_LOOK_counterpoise
-        &kCounterpoise,
-#endif
-#ifdef WET_LOOK_catalogue
-        &kCatalogue,
-#endif
-#ifdef WET_LOOK_telex
-        &kTelex,
+#ifdef WET_LOOK_symbiont
+        &kSymbiont,
 #endif
     };
     return all;

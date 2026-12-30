@@ -24,7 +24,7 @@ bool samePlaces(const std::vector<Place>& a, const std::vector<Place>& b)
 bool sameLayout(const Layout& a, const Layout& b)
 {
     return a.scale == b.scale && a.W == b.W && a.H == b.H && samePlaces(a.sessions, b.sessions) &&
-           samePlaces(a.panels, b.panels);
+           samePlaces(a.panels, b.panels) && samePlaces(a.nodes, b.nodes);
 }
 
 // Whether anything that is in both has another place. New things alone do not
@@ -42,6 +42,9 @@ bool anyMoved(const Layout& a, const Layout& b)
             return true;
     for (const Place& p : a.panels)
         if (moved(p, b.panel(p.key)))
+            return true;
+    for (const Place& p : a.nodes)
+        if (moved(p, b.node(p.key)))
             return true;
     return false;
 }
