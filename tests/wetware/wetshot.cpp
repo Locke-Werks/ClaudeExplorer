@@ -13,6 +13,12 @@
 // --burst puts many big events into one second of a made-up scene. --message 0,2 lets
 // the first session of any scene send the third a message at 2 s, and --arrival 1 lets
 // the second one open at 0.5 s. --past makes the message one that was missed.
+//
+// Other made-up scenes: --kinds has one node of each kind, --kind 4 or --kind 4-9 only
+// those, large. --event 3 has one event of that kind, which begins at --t 0. The numbers are
+// those of NodeKind and EventKind. --quiet has two sessions that wait since long, --wait
+// one that turned to NeedsYou half a second before --t 0.
+// --crop 400,300,600,400 writes only that part of the picture.
 #include "scenes.h"
 
 #include "feed/feed.h"
@@ -51,6 +57,9 @@ struct Options {
     bool         live = false, gpu = false, check = false, light = false, flicker = false, burst = false, past = false, dim = false;
     double       liveSeconds = 3;
     int          arrival = -1, from = -1, to = -1;
+    bool         kinds = false, quiet = false, wait = false;
+    int          kindFrom = -1, kindTo = -1, event = -1;
+    int          cropX = 0, cropY = 0, cropW = 0, cropH = 0;   // cropW 0 for all of it
 };
 
 bool parse(int argc, wchar_t** argv, Options& o)
@@ -83,7 +92,29 @@ bool parse(int argc, wchar_t** argv, Options& o)
             if (swscanf_s(next().c_str(), L"%d,%d", &o.from, &o.to) != 2)
                 return false;
         }
-        else if (a == L"--bench")o.bench = _wtoi(next().c_str());
+        else if (a == L"--kinds") o.kinds = true;
+        else if (a == L"--quiet") o.quiet = true;
+        else if (a == L"--wait") o.wait = true;
+        else if (a == L"--kind") {
+            const int got = swscanf_s(next().c_str(), L"%d-%d", &o.kindFrom, &o.kindTo);
+            if (got == 1)
+                o.kindTo = o.kindFrom;
+            if (got < 1 || o.kindFrom < 0 || o.kindTo < o.kindFrom || o.kindTo >= kNodeKinds) {
+                std::fprintf(stderr, "node kinds are 0 to %d\n", kNodeKinds - 1);
+                return false;
+            }
+        }
+        else if (a == L"--event") {
+            if (swscanf_s(next().c_str(), L"%d", &o.event) != 1 || o.event < 0 || o.event >= kEventKinds) {
+                std::fprintf(stderr, "event kinds are 0 to %d\n", kEventKinds - 1);
+                return false;
+            }
+        }
+        else if (a == L"--crop") {
+            if (swscanf_s(next().c_str(), L"%d,%d,%d,%d", &o.cropX, &o.cropY, &o.cropW, &o.cropH) != 4)
+                return false;
+        }
+        else if (a == L"--bench") o.bench = _wtoi(next().c_str());
         else if (a == L"--frames") o.frames = _wtoi(next().c_str());
         else if (a == L"--step") o.step = _wtof(next().c_str());
         else if (a == L"--t") o.t = _wtof(next().c_str());
@@ -96,7 +127,46 @@ bool parse(int argc, wchar_t** argv, Options& o)
             return false;
         }
     }
-    return o.live || o.madeUp >= 0 || !o.scene.empty();
+    if (o.cropW && (o.cropX < 0 || o.cropY < 0 || o.cropW < 1 || o.cropH < 1 || o.cropX + o.cropW > o.W ||
+                    o.cropY + o.cropH > o.H)) {
+        std::fprintf(stderr, "the crop is not inside of the picture\n");
+        return false;
+    }
+    return o.live || o.madeUp >= 0 || !o.scene.empty() || o.kinds || o.quiet || o.wait || o.kindFrom >= 0 ||
+           o.event >= 0;
+}
+
+Scene madeFor(const Options& o)
+{
+    if (o.kinds)
+        return check::kinds(0, kNodeKinds, 3);
+    if (o.kindFrom >= 0)
+        return check::kinds(o.kindFrom, o.kindTo + 1, 1);
+    if (o.event >= 0) {
+        const auto kind = static_cast<EventKind>(o.event);
+        Scene      s    = check::kinds(0, kNodeKinds, 2);
+        return check::withEvent(check::readyFor(std::move(s), kind, 0), kind, check::kSceneNow, 0);
+    }
+    if (o.quiet)
+        return check::quiet();
+    if (o.wait)
+        return check::withEvent(check::madeUp(o.madeUp >= 2 ? o.madeUp : 5), EventKind::SessionWaits,
+                                check::kSceneNow - 500, 0);
+    Scene s = check::madeUp(o.madeUp);
+    return o.burst ? check::burst(std::move(s)) : s;
+}
+
+bool write(const std::wstring& file, const Options& o, const std::vector<std::uint8_t>& pixels)
+{
+    if (!o.cropW)
+        return writePng(file, o.W, o.H, pixels);
+    std::vector<std::uint8_t> part;
+    part.reserve(static_cast<std::size_t>(o.cropW) * static_cast<std::size_t>(o.cropH) * 4);
+    for (int y = o.cropY; y < o.cropY + o.cropH; ++y) {
+        const auto from = pixels.begin() + (static_cast<std::ptrdiff_t>(y) * o.W + o.cropX) * 4;
+        part.insert(part.end(), from, from + static_cast<std::ptrdiff_t>(o.cropW) * 4);
+    }
+    return writePng(file, o.cropW, o.cropH, part);
 }
 
 class Live {
@@ -293,8 +363,9 @@ int wmain(int argc, wchar_t** argv)
 {
     Options o;
     if (!parse(argc, argv, o)) {
-        std::fprintf(stderr, "wetshot --look <id> (--made-up <n> | --scene <file> | --live) "
-                             "[--size WxH] [--ui 1.5] [--t s] [--frames n --step s] [--gpu "
+        std::fprintf(stderr, "wetshot --look <id> (--made-up <n> [--burst] | --kinds | --kind <n>[-<m>] | "
+                             "--event <n> | --quiet | --wait | --scene <file> | --live) "
+                             "[--size WxH] [--crop x,y,w,h] [--ui 1.5] [--t s] [--frames n --step s] [--gpu "
                              "[--bench n]] [--check] [--light] [--flicker] [--dim] --out <png>\n");
         return 2;
     }
@@ -321,18 +392,17 @@ int wmain(int argc, wchar_t** argv)
         else
             std::fprintf(stderr, "%s\n", error.c_str());
     } else {
-        Scene s = check::madeUp(o.madeUp);
-        scene   = std::make_shared<const Scene>(o.burst ? check::burst(std::move(s)) : std::move(s));
+        scene = std::make_shared<const Scene>(madeFor(o));
     }
     if (!scene) {
         std::fprintf(stderr, "no scene\n");
         return 1;
     }
     std::printf("%zu sessions, %zu subagents, %zu tools, %zu task lists, %zu calls, %zu messages, "
-                "%zu events\n",
+                "%zu events, %zu nodes\n",
                 scene->sessions.size(), scene->agents.size(), scene->work.size(),
                 scene->tasks.size(), scene->calls.size(), scene->messages.size(),
-                scene->events.size());
+                scene->events.size(), scene->nodes.size());
 
     if (o.arrival >= 0 || o.from >= 0) {
         for (std::size_t i = 0; i < scene->sessions.size(); ++i)
@@ -400,7 +470,7 @@ int wmain(int argc, wchar_t** argv)
                 const Picture p{g, shown.style, shown.look->background, t, o.W, o.H, 0,
                                 static_cast<float>(t - was), shown.look->shaders};
                 if (!renderer->renderToPixels(p, pixels) ||
-                    (t >= i * o.step && !writePng(numbered(o.out, i++), o.W, o.H, pixels))) {
+                    (t >= i * o.step && !write(numbered(o.out, i++), o, pixels))) {
                     std::fprintf(stderr, "cannot make the picture\n");
                     return 1;
                 }
@@ -437,7 +507,7 @@ int wmain(int argc, wchar_t** argv)
         if (o.flicker)
             flicker.add(pixels);
         if (!o.bench && !o.flicker &&
-            !writePng(o.frames > 1 ? numbered(o.out, i) : o.out, o.W, o.H, pixels)) {
+            !write(o.frames > 1 ? numbered(o.out, i) : o.out, o, pixels)) {
             std::fprintf(stderr, "cannot write the picture\n");
             return 1;
         }
@@ -458,7 +528,7 @@ int wmain(int argc, wchar_t** argv)
 
     if (o.check) {
         const CheckResult r = checkClaims(g, shown.style, static_cast<float>(o.W),
-                                          static_cast<float>(o.H), o.ui);
+                                          static_cast<float>(o.H), look->stream ? o.ui : 0);
         std::printf("%d areas, %zu problems\n", r.areas, r.problems.size());
         for (const std::string& p : r.problems)
             std::printf("  %s\n", p.c_str());

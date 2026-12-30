@@ -15,6 +15,8 @@ namespace cx::check {
 
 namespace {
 
+using wet::NodeKind;
+using wet::Outcome;
 using wet::Scene;
 using wet::State;
 using wet::Text;
@@ -78,7 +80,7 @@ constexpr std::array<MadeSession, kMost> kSessions{{
     {"Vogelzählung Großer Müggelforst", "vogelzählung",
      "Bitte prüfe die Übersetzung der Artenliste, auch die Umlaute",
      State::Awaiting, 118, 2, 0, 1, 1, 0, 9, 96'000, 200'000, 90 * kSecond, false},
-    {"kiln", "kiln",
+    {"glasshouse", "glasshouse",
      "Thanks, that is all for now",
      State::Idle, 7, 0, 0, 0, 0, 0, 4, 31'000, 200'000, 38 * kMinute, false},
     {"Orchard planner", "orchard-planner-with-a-rather-long-folder-name-for-a-label",
@@ -96,7 +98,7 @@ constexpr std::array<MadeSession, kMost> kSessions{{
     {"Marble run", "marble-run",
      "Let the blue marble arrive first",
      State::NeedsYou, 19, 1, 0, 1, 0, 3, 6, 187'000, 200'000, 12 * kMinute, false},
-    {"Teapot catalogue, second edition, with drawings of every single lid", "teapots",
+    {"Teapot handbook, second edition, with drawings of every single lid", "teapots",
      "Sort the lids by the shape of their knob",
      State::Idle, 0, 0, 0, 0, 0, 0, 3, 12'000, 200'000, 3 * kHour, false},
     {"Kite weather", "kite-weather",
@@ -113,31 +115,129 @@ constexpr std::array<MadeSession, kMost> kSessions{{
      State::Working, 28, 1, 2, 0, 0, 9, 9, 44'000, 200'000, 3300, false},
 }};
 
+// `object` is what a node says beside the name of the tool.
 struct MadeCall {
     const char* tool;
     const char* text;
+    NodeKind    kind;
+    const char* object;
 };
 
-constexpr std::array<MadeCall, 18> kCalls{{
-    {"Bash", "cmake --build out/harbour --config Release --target tide_tables"},
-    {"Read", "C:\\made-up\\harbours\\northern-coast\\stations\\2031\\readings-by-quarter-hour.csv"},
-    {"Edit", "C:\\made-up\\harbours\\src\\importer\\line_reader.cpp"},
-    {"Grep", "highWater|lowWater in src/importer"},
-    {"Glob", "**/*.tide"},
-    {"Write", "C:\\made-up\\lamp\\schedule_winter.toml"},
-    {"PowerShell", "Get-ChildItem lamps -Filter *.lamp | Measure-Object"},
-    {"Bash", "ctest --test-dir out/harbour --output-on-failure -R import"},
-    {"WebFetch", "https://tides.example/format/version-3"},
-    {"Agent", "Check the harbour names"},
-    {"Read", "Müggelforst/zählung/höckerschwäne.md"},
-    {"report", "{\"step\":\"rows checked\",\"count\":4100}"},
-    {"Bash", "git diff --stat"},
-    {"Edit", "teapots/lids/round_knob.svg"},
-    {"Bash", "python tools/count_snails.py --garden=north --garden=south --until=sunrise --verbose"},
-    {"Read", "資料/潮汐/一覧.txt"},
-    {"SendMessage", "The station list is final, you can build on it"},
-    {"TaskUpdate", "7 completed"},
+// Every family of tools is in here, the common ones several times.
+constexpr std::array<MadeCall, 38> kCalls{{
+    {"Bash", "cmake --build out/harbour --config Release --target tide_tables", NodeKind::Shell, "cmake --build out/harbour"},
+    {"Read", "C:\\made-up\\harbours\\northern-coast\\stations\\2031\\readings-by-quarter-hour.csv", NodeKind::Read, "readings-by-quarter-hour.csv"},
+    {"Edit", "C:\\made-up\\harbours\\src\\importer\\line_reader.cpp", NodeKind::Edit, "line_reader.cpp"},
+    {"Grep", "highWater|lowWater in src/importer", NodeKind::Search, "highWater|lowWater"},
+    {"Glob", "**/*.tide", NodeKind::Search, "**/*.tide"},
+    {"Write", "C:\\made-up\\lamp\\schedule_winter.toml", NodeKind::Write, "schedule_winter.toml"},
+    {"PowerShell", "Get-ChildItem lamps -Filter *.lamp | Measure-Object", NodeKind::Shell, "Get-ChildItem lamps"},
+    {"Bash", "ctest --test-dir out/harbour --output-on-failure -R import", NodeKind::Shell, "ctest --test-dir out/harbour"},
+    {"WebFetch", "https://tides.example/format/version-3", NodeKind::Web, "tides.example"},
+    {"Agent", "Check the harbour names", NodeKind::Spawn, "Check the harbour names"},
+    {"Read", "Müggelforst/zählung/höckerschwäne.md", NodeKind::Read, "höckerschwäne.md"},
+    {"report", "{\"step\":\"rows checked\",\"count\":4100}", NodeKind::Mcp, "harbour-board"},
+    {"Bash", "git diff --stat", NodeKind::Shell, "git diff --stat"},
+    {"Edit", "teapots/lids/round_knob.svg", NodeKind::Edit, "round_knob.svg"},
+    {"Bash", "python tools/count_snails.py --garden=north --garden=south --until=sunrise --verbose", NodeKind::Shell, "python tools/count_snails.py"},
+    {"Read", "資料/潮汐/一覧.txt", NodeKind::Read, "一覧.txt"},
+    {"SendMessage", "The station list is final, you can build on it", NodeKind::Send, "Lighthouse keeper"},
+    {"TaskUpdate", "7 completed", NodeKind::Tasks, "Quoted fields"},
+    {"Read", "C:\\made-up\\harbours\\src\\importer\\line_reader.h", NodeKind::Read, "line_reader.h"},
+    {"Edit", "C:\\made-up\\harbours\\src\\writer\\table_writer.cpp", NodeKind::Edit, "table_writer.cpp"},
+    {"Bash", "ls -la stations/2031", NodeKind::Shell, "ls -la stations/2031"},
+    {"Grep", "parseField in src", NodeKind::Search, "parseField"},
+    {"Read", "lamps/north/summer.lamp", NodeKind::Read, "summer.lamp"},
+    {"Edit", "lamps/north/summer.lamp", NodeKind::Edit, "summer.lamp"},
+    {"Bash", "git log --oneline -20", NodeKind::Shell, "git log --oneline -20"},
+    {"Write", "tests/test_empty_field.cpp", NodeKind::Write, "test_empty_field.cpp"},
+    {"WebSearch", "height of a spring tide in shallow water", NodeKind::Web, "height of a spring tide"},
+    {"moon_phase", "{\"date\":\"2031-03-03\"}", NodeKind::Mcp, "almanac"},
+    {"Skill", "tidy-tables", NodeKind::Skill, "tidy-tables"},
+    {"ToolSearch", "select:moon_phase", NodeKind::Search, "moon_phase"},
+    {"TaskCreate", "One test for each kind of broken line", NodeKind::Tasks, "One test for each kind"},
+    {"LSP", "references of readLine", NodeKind::Search, "readLine"},
+    {"ExitPlanMode", "First the reader, then the writer", NodeKind::Plan, "First the reader"},
+    {"AskUserQuestion", "Which of the two lamp schedules should win?", NodeKind::Question, "Which of the two lamps"},
+    {"ScheduleWakeup", "in 20 minutes: look at the tide again", NodeKind::Wakeup, "in 20 minutes"},
+    {"Read", "teapots/lids/index.md", NodeKind::Read, "index.md"},
+    {"Edit", "tests/test_empty_field.cpp", NodeKind::Edit, "test_empty_field.cpp"},
+    {"Weathervane", "north by northeast", NodeKind::Tool, "north by northeast"},
 }};
+
+// What a node of each kind says when a scene has to have one of it, in the order of
+// NodeKind. One that is not in here yet gets words all the same: see wordsOf().
+struct MadeWords {
+    const char* name;
+    const char* object;
+};
+
+constexpr std::array kWords = std::to_array<MadeWords>({
+    {"Read", "line_reader.h"},
+    {"Edit", "line_reader.cpp"},
+    {"Write", "winter.toml"},
+    {"Grep", "highWater"},
+    {"Bash", "git diff --stat"},
+    {"Bash", "count_snails.py"},
+    {"Monitor", "glasshouse"},
+    {"WebFetch", "tides.example"},
+    {"report", "harbour-board"},
+    {"Skill", "tidy-tables"},
+    {"Agent", "Check the names"},
+    {"SendMessage", "Marble run"},
+    {"TaskUpdate", "Quoted fields"},
+    {"ExitPlanMode", "First the reader"},
+    {"AskUserQuestion", "Which lamp?"},
+    {"ScheduleWakeup", "in 20 minutes"},
+    {"Weathervane", "north"},
+    {"prompt", "Count the snails"},
+    {"queued", "and the slugs"},
+    {"told", "The list is final"},
+    {"says", "Two share a name"},
+    {"thinking", ""},
+    {"started", "resume"},
+    {"turn ends", "4m 10s"},
+    {"notice", "waiting for you"},
+    {"permission", "Bash"},
+    {"denied", "Bash"},
+    {"interrupt", ""},
+    {"error", "overloaded"},
+    {"compaction", ""},
+    {"model", "opus"},
+    {"mode", "plan"},
+    {"hook", "format-on-save"},
+    {"context", "CLAUDE.md"},
+    {"changed", "summer.lamp"},
+    {"folder", "stations"},
+    {"config", "settings.json"},
+    {"asks", "harbour-board"},
+    {"new-record", ""},
+});
+
+MadeWords wordsOf(NodeKind kind)
+{
+    const auto i = static_cast<std::size_t>(kind);
+    return i < kWords.size() ? kWords[i] : MadeWords{"not named yet", "in the scenes"};
+}
+
+bool isCall(NodeKind kind)
+{
+    return kind <= NodeKind::Tool;
+}
+
+// Up to 28 letters, whole words where there are spaces.
+std::string firstWords(const std::string& s)
+{
+    std::size_t end = 0, space = 0;
+    for (int letters = 0; end < s.size() && letters < 28; ++letters) {
+        if (s[end] == ' ')
+            space = end;
+        do
+            ++end;
+        while (end < s.size() && (static_cast<unsigned char>(s[end]) & 0xC0) == 0x80);
+    }
+    return end == s.size() ? s : s.substr(0, space ? space : end);
+}
 
 constexpr std::array<const char*, 12> kProse{
     "The reader stops at the first empty field, so every line after it is lost.",
@@ -353,7 +453,7 @@ void addWork(Scene& scene, int session, WorkKind kind, int index)
         break;
     case WorkKind::Monitor:
         w.tool      = text("Monitor");
-        w.label     = text("wait until the kiln is below 80 degrees");
+        w.label     = text("wait until the glasshouse is below 30 degrees");
         w.startedMs = kSceneNow - 4 * kMinute;
         w.rows      = outputRows(seed, session % 2 == 0 ? 2 : 0, Tone::Plain);
         break;
@@ -399,6 +499,67 @@ void addEvent(Scene& scene, wet::EventKind kind, std::int64_t atMs, int session,
         scene.events.push_back({kind, atMs, session, agent, to, subject, atMs});
 }
 
+wet::Node& addNode(Scene& scene, NodeKind kind, wet::Key key, std::int64_t atMs, int session,
+                   const std::string& name, const std::string& object, Outcome outcome = Outcome::None,
+                   std::int64_t endMs = 0, int agent = -1)
+{
+    wet::Node n;
+    n.key       = key;
+    n.kind      = kind;
+    n.session   = session;
+    n.agent     = agent;
+    n.name      = text(name);
+    n.object    = text(object);
+    n.outcome   = outcome;
+    n.atMs      = atMs;
+    n.endMs     = endMs;
+    n.seenMs    = atMs >= scene.quietBeforeMs ? atMs : 0;
+    n.endSeenMs = endMs >= scene.quietBeforeMs ? endMs : 0;
+    scene.nodes.push_back(std::move(n));
+    return scene.nodes.back();
+}
+
+void sortNodes(Scene& scene)
+{
+    std::stable_sort(scene.nodes.begin(), scene.nodes.end(),
+                     [](const wet::Node& a, const wet::Node& b) { return a.atMs < b.atMs; });
+}
+
+const MadeCall& callOf(const std::string& tool, const std::string& label)
+{
+    const auto it = std::find_if(kCalls.begin(), kCalls.end(),
+                                 [&](const MadeCall& c) { return tool == c.tool && label == c.text; });
+    return it == kCalls.end() ? kCalls.front() : *it;
+}
+
+// How long a call of that kind took. Most are over at once, some take a minute.
+std::int64_t lengthOf(NodeKind kind, std::uint64_t seed)
+{
+    const auto part = static_cast<std::int64_t>(pick(seed * 13 + 5, 1000));
+    switch (kind) {
+    case NodeKind::Shell:    return 300 + part * part * part / 20'000;
+    case NodeKind::Web:      return 900 + part * 6;
+    case NodeKind::Spawn:    return 20'000 + part * 90;
+    case NodeKind::Question: return 8'000 + part * 40;
+    default:                 return 80 + part / 2;
+    }
+}
+
+// The node of a call without a box. The newest one of a working session has no result yet.
+void addCallNode(Scene& scene, const MadeCall& m, wet::Key key, std::uint64_t seed, std::int64_t atMs,
+                 int session, int agent, bool newest)
+{
+    const std::int64_t end = atMs + lengthOf(m.kind, seed);
+    if (newest || end > scene.madeMs) {
+        addNode(scene, m.kind, key, atMs, session, m.tool, m.object, Outcome::Running, 0, agent);
+        return;
+    }
+    addNode(scene, m.kind, key, atMs, session, m.tool, m.object,
+            pick(seed * 3 + 1, 100) < 4 ? Outcome::Failed : Outcome::Done, end, agent);
+    if (scene.sessions[static_cast<std::size_t>(session)].life.goneMs == 0)
+        addEvent(scene, wet::EventKind::ResultArrives, end, session, key, agent);
+}
+
 // The stream has one line for each call that the sessions count, and a call that
 // has a box is the call of that box.
 void addCalls(Scene& scene)
@@ -427,6 +588,13 @@ void addCalls(Scene& scene)
                 if (!box->rows.empty())
                     addEvent(scene, wet::EventKind::ResultArrives, box->startedMs + 1300, box->session, box->key,
                              box->agent);
+                const std::string tool = box->tool.str(), label = box->label.str();
+                const MadeCall&   known = callOf(tool, label);
+                const bool        same  = tool == known.tool;
+                const bool        over  = !box->rows.empty();
+                addNode(scene, same ? known.kind : NodeKind::Search, box->key, box->startedMs, box->session, tool,
+                        same ? known.object : label, over ? Outcome::Done : Outcome::Running,
+                        over ? box->startedMs + 1300 : 0, box->agent);
                 continue;
             }
 
@@ -449,6 +617,9 @@ void addCalls(Scene& scene)
                         c.agent = static_cast<int>(a);
                 }
             }
+            addCallNode(scene, m, wet::keyOf("made-up-call-" + std::to_string(seed)), seed, c.atMs,
+                        static_cast<int>(s), c.agent,
+                        !gone && session.state == State::Working && i + 1 == session.calls.size());
             scene.calls.push_back(std::move(c));
         }
     }
@@ -471,6 +642,13 @@ void addMessage(Scene& scene, int from, int to, std::int64_t age, const char* wo
     addEvent(scene, wet::EventKind::MessageLaunches, m.atMs, from, m.key, -1, to);
     if (age < wet::kEventMs)
         addEvent(scene, wet::EventKind::MessageLands, m.atMs + wet::kFlyMs, from, m.key, -1, to);
+
+    const std::string id = std::to_string(m.key);
+    addNode(scene, NodeKind::Send, wet::keyOf("made-up-send-" + id), m.atMs - 700, from, "SendMessage",
+            scene.sessions[static_cast<std::size_t>(to)].name.str(), Outcome::Done, m.atMs);
+    if (m.atMs + wet::kFlyMs <= scene.madeMs)
+        addNode(scene, NodeKind::Told, wet::keyOf("made-up-told-" + id), m.atMs + wet::kFlyMs, to, "told",
+                firstWords(words));
     scene.messages.push_back(std::move(m));
 }
 
@@ -565,12 +743,122 @@ void sortEvents(Scene& scene)
                      [](const wet::Event& a, const wet::Event& b) { return a.atMs < b.atMs; });
 }
 
+// Everything between the calls: turns that begin with a prompt and end, what is thought
+// and said, and now and then one of the rare things. Goes along the calls that are there,
+// so it has their rhythm.
+void addMoments(Scene& scene)
+{
+    constexpr std::array kRare{NodeKind::Queued,     NodeKind::Hook,  NodeKind::Permission, NodeKind::FileChange,
+                               NodeKind::Mode,       NodeKind::Error, NodeKind::Notice,     NodeKind::Context,
+                               NodeKind::Model,      NodeKind::Place, NodeKind::Denied,     NodeKind::Interrupt,
+                               NodeKind::Compaction, NodeKind::Other, NodeKind::Config,     NodeKind::Elicit};
+    constexpr std::array<const char*, 6> kPrompts{
+        "And the southern harbours?", "Not that file, the other one", "Jetzt bitte die Umlaute",
+        "Good, go on",                "Why is the wing late?",        "もう一度お願いします"};
+
+    for (std::size_t i = 0; i < scene.sessions.size(); ++i) {
+        const wet::Session s    = scene.sessions[i];
+        const int          who  = static_cast<int>(i);
+        const std::string  id   = "made-up-moment-" + std::to_string(i) + "-";
+        int                made = 0;
+        const auto         put  = [&](NodeKind kind, std::int64_t at, const std::string& object) {
+            if (at > scene.madeMs - kHour && at <= scene.madeMs)
+                addNode(scene, kind, wet::keyOf(id + std::to_string(made++)), at, who, wordsOf(kind).name, object);
+        };
+        const std::string asked = firstWords(s.prompt.str());
+
+        std::int64_t before = scene.madeMs - kHour + 1;
+        for (std::size_t c = 0; c < s.calls.size(); ++c) {
+            const std::int64_t at    = s.calls[c];
+            const std::int64_t room  = at - before;
+            const auto         seed  = static_cast<std::uint64_t>(i * 100'000 + c);
+            const auto         part  = [&](int percent) { return before + room * percent / 100; };
+            const auto         dice  = pick(seed * 5 + 3, 100);
+            if (c == 0) {
+                put(NodeKind::Starts, part(90), i % 2 ? "resume" : "startup");
+                put(NodeKind::Context, part(91), "CLAUDE.md");
+                put(NodeKind::Prompt, part(93), asked);
+            } else if (room > 25 * kSecond || c % 29 == 0) {
+                put(NodeKind::Says, part(10), firstWords(kProse[pick(seed, 5)]));
+                put(NodeKind::TurnEnds, part(12), std::to_string(1 + dice % 9) + "m " + std::to_string(dice % 60) + "s");
+                if (dice % 3 == 0)
+                    put(NodeKind::Told, part(80), "background command ended");
+                else
+                    put(NodeKind::Prompt, part(80), kPrompts[pick(seed + 7, kPrompts.size())]);
+                put(NodeKind::Thinks, part(90), "");
+            } else if (dice < 22) {
+                put(NodeKind::Thinks, part(60), "");
+            } else if (dice < 32) {
+                put(NodeKind::Says, part(50), firstWords(kProse[pick(seed, 5)]));
+            } else if (dice < 40) {
+                const NodeKind kind = kRare[(c / 3 + i * 5) % kRare.size()];
+                put(kind, part(70), wordsOf(kind).object);
+            }
+            before = at;
+        }
+
+        // What its state follows from.
+        const std::int64_t turned = s.stateMs ? s.stateMs : s.lastMs;
+        if (s.state == State::Working)
+            put(NodeKind::Prompt, turned, asked);
+        else if (s.state == State::NeedsYou)
+            put(NodeKind::Notice, turned, firstWords(s.attention.str()));
+        else
+            put(NodeKind::TurnEnds, turned, "2m 40s");
+    }
+
+    for (const wet::Event& e : std::vector<wet::Event>(scene.events)) {
+        const auto key = [&](const char* what) { return wet::keyOf(what + std::to_string(e.subject + 1)); };
+        if (e.kind == wet::EventKind::SessionCompacts)
+            addNode(scene, NodeKind::Compaction, key("made-up-compaction-"), e.atMs, e.session, "compaction", "",
+                    Outcome::Done, e.atMs + 1550);
+        if (e.kind == wet::EventKind::SessionAppears)
+            addNode(scene, NodeKind::Starts, key("made-up-start-"), e.atMs, e.session, "started", "resume");
+    }
+}
+
+wet::Key spawnKey(const wet::Agent& a)
+{
+    return wet::keyOf("made-up-spawn-" + std::to_string(a.key));
+}
+
+// What the subagents did last, the calls that they came from, and those of shells and
+// monitors, which run as long as their box is there.
+void addRunning(Scene& scene)
+{
+    for (std::size_t i = 0; i < scene.agents.size(); ++i) {
+        const wet::Agent a = scene.agents[i];
+        addNode(scene, NodeKind::Spawn, spawnKey(a), a.life.bornMs, a.session, "Agent", firstWords(a.task.str()),
+                a.running ? Outcome::Running : a.failed ? Outcome::Failed : Outcome::Done,
+                a.running ? 0 : std::max(a.life.goneMs, a.lastCallMs), a.parent);
+        for (int k = 0; k < 3; ++k) {
+            const auto         seed = static_cast<std::uint64_t>(i * 50 + static_cast<std::size_t>(k) + 900);
+            const std::int64_t at   = a.lastCallMs - k * 7300;
+            if (at < a.life.bornMs)
+                break;
+            constexpr std::array<std::size_t, 6> kTheirs{1, 3, 10, 14, 18, 21};
+            addCallNode(scene, kCalls[kTheirs[pick(seed, kTheirs.size())]],
+                        wet::keyOf("made-up-agent-call-" + std::to_string(seed)), seed, at, a.session,
+                        static_cast<int>(i), a.running && k == 0);
+        }
+    }
+    for (std::size_t i = 0; i < scene.work.size(); ++i) {
+        const wet::Work& w = scene.work[i];
+        if (w.kind == WorkKind::Tool)
+            continue;
+        const bool shell = w.kind == WorkKind::Shell;
+        addNode(scene, shell ? NodeKind::Background : NodeKind::Monitor, w.key, w.startedMs, w.session, w.tool.str(),
+                shell ? "python tools/count_snails.py" : firstWords(w.label.str()), Outcome::Running, 0, w.agent)
+            .work = static_cast<int>(i);
+    }
+}
+
 void addMessages(Scene& scene, int sessions)
 {
     if (sessions < 2)
         return;
     if (sessions >= 13)
-        addMessage(scene, 12, 9, 52 * kMinute, "The heron catalogue has a teapot in it, is that yours?");
+        addMessage(scene, 12, 9, 52 * kMinute, "The heron drawing has a teapot in it, is that yours?");
     if (sessions >= 9)
         addMessage(scene, 8, 4, 33 * kMinute, "Blue arrives first now");
     addMessage(scene, 1, 0, 19 * kMinute,
@@ -660,6 +948,19 @@ void readCall(const Value& v, const Index& sessions, const Index& agents, Scene&
         std::int64_t& last = out.agents[static_cast<std::size_t>(c.agent)].lastCallMs;
         last               = std::max(last, c.atMs);
     }
+    if (c.session >= 0) {
+        // How it ended is not in the file.
+        const std::string tool = stringOf(v, "tool"), what = c.text.str();
+        const auto        same = std::find_if(kCalls.begin(), kCalls.end(),
+                                              [&](const MadeCall& m) { return tool == m.tool; });
+        const NodeKind    kind = same != kCalls.end()                     ? same->kind
+                                 : tool.find("__") != std::string::npos ? NodeKind::Mcp
+                                                                          : NodeKind::Tool;
+        const std::size_t name = kind == NodeKind::Read || kind == NodeKind::Edit || kind == NodeKind::Write
+                                     ? what.find_last_of("/\\") + 1 : 0;   // npos + 1 is 0
+        addNode(out, kind, wet::keyOf("recorded-call-" + std::to_string(out.calls.size())), c.atMs, c.session,
+                c.tool.str(), firstWords(what.substr(name)), Outcome::Unknown, 0, c.agent);
+    }
     out.calls.push_back(std::move(c));
 }
 
@@ -696,7 +997,10 @@ Scene madeUp(int sessions)
     addMessages(scene, count);
     addConflicts(scene, count);
     addTimes(scene);
+    addMoments(scene);
+    addRunning(scene);
     sortEvents(scene);
+    sortNodes(scene);
     return scene;
 }
 
@@ -719,6 +1023,8 @@ Scene quiet()
         s.attention = text("waiting for your input");
     addCalls(scene);
     addTimes(scene);
+    addMoments(scene);
+    sortNodes(scene);
     return scene;
 }
 
@@ -735,6 +1041,7 @@ Scene withOneMoreTool(Scene s)
     w.startedMs   = s.madeMs;
     w.life.bornMs = s.madeMs;
     addEvent(s, wet::EventKind::CallStarts, s.madeMs, 0, w.key);
+    addNode(s, NodeKind::Read, w.key, s.madeMs, 0, "Read", "one_more_file.cpp", Outcome::Running);
     sortEvents(s);
     s.work.push_back(std::move(w));
     return s;
@@ -750,12 +1057,23 @@ Scene burst(Scene s)
     constexpr std::int64_t kStart = kSceneNow - 5000;
     s.events.clear();
     std::erase_if(s.messages, [](const wet::Message& m) { return m.atMs > kSceneNow - wet::kEventMs; });
+    // With the events goes what they had left behind.
+    std::erase_if(s.nodes, [](const wet::Node& n) {
+        return n.atMs > kSceneNow - wet::kEventMs
+            && (n.kind == NodeKind::Compaction || n.kind == NodeKind::Starts || n.kind == NodeKind::Notice
+                || n.object.str() == "Orchard planner");
+    });
 
     s.sessions[3].life          = {kStart, 0};
     s.sessions[1].stateMs       = kStart + 150;
     addEvent(s, EventKind::SessionAppears, kStart, 3, key(3));
     addEvent(s, EventKind::SessionWaits, kStart + 150, 1, key(1));
     addEvent(s, EventKind::SessionCompacts, kStart + 300, 0, key(0));
+    addNode(s, NodeKind::Starts, wet::keyOf("made-up-burst-start"), kStart, 3, "started", "resume");
+    addNode(s, NodeKind::Notice, wet::keyOf("made-up-burst-notice"), kStart + 150, 1, "notice",
+            firstWords(s.sessions[1].attention.str()));
+    addNode(s, NodeKind::Compaction, wet::keyOf("made-up-burst-compaction"), kStart + 300, 0, "compaction", "",
+            Outcome::Done, kStart + 1850);
     addMessage(s, 0, 4, 5000 + wet::kFlyMs - 450, "Three things at once");
     addMessage(s, 4, 2, 5000 + wet::kFlyMs - 700, "And a fourth");
     int agent = -1;
@@ -765,16 +1083,41 @@ Scene burst(Scene s)
     if (agent >= 0) {
         s.agents[static_cast<std::size_t>(agent)].life.bornMs = kStart + 600;
         addEvent(s, EventKind::AgentBorn, kStart + 600, 4, s.agents[static_cast<std::size_t>(agent)].key, agent);
+        const wet::Key spawn = spawnKey(s.agents[static_cast<std::size_t>(agent)]);
+        for (wet::Node& n : s.nodes)
+            if (n.key == spawn)
+                n.atMs = n.seenMs = kStart + 600;
+        // It cannot have done anything before it was there.
+        std::erase_if(s.nodes, [&](const wet::Node& n) { return n.agent == agent && n.atMs < kStart + 600; });
     }
     for (int i = 0; i < 10; ++i) {
         const int          who = i % 3 == 2 ? 4 : 0;
         const std::int64_t at  = kStart + 40 + i * 95;
         s.sessions[static_cast<std::size_t>(who)].calls.push_back(at);
-        addEvent(s, EventKind::CallStarts, at, who, wet::keyOf("made-up-burst-" + std::to_string(i)));
+        const wet::Key     id  = wet::keyOf("made-up-burst-" + std::to_string(i));
+        const auto         n   = static_cast<std::size_t>(i);
+        addEvent(s, EventKind::CallStarts, at, who, id);
+        addCallNode(s, kCalls[n * 3 % kCalls.size()], id, n + 4000, at, who, -1, i == 9);
+    }
+    // The first session also did much in the seconds around it.
+    for (int i = 0; i < 24; ++i) {
+        const std::int64_t at   = kSceneNow - 11'800 + i * 480;
+        const auto         seed = static_cast<std::uint64_t>(i) + 5000;
+        const wet::Key     id   = wet::keyOf("made-up-rush-" + std::to_string(i));
+        if (i % 5 == 0) {
+            addNode(s, NodeKind::Thinks, id, at, 0, "thinking", "");
+        } else if (i % 5 == 3) {
+            addNode(s, NodeKind::Says, id, at, 0, "says", firstWords(kProse[pick(seed, 5)]));
+        } else {
+            s.sessions[0].calls.push_back(at);
+            addEvent(s, EventKind::CallStarts, at, 0, id);
+            addCallNode(s, kCalls[pick(seed, kCalls.size())], id, seed, at, 0, -1, i == 23);
+        }
     }
     for (wet::Session& q : s.sessions)
         std::sort(q.calls.begin(), q.calls.end());
     sortEvents(s);
+    sortNodes(s);
     return s;
 }
 
@@ -833,6 +1176,201 @@ Scene withArrival(Scene s, int session)
             t.life.bornMs = std::max(t.life.bornMs, at);
     addEvent(s, wet::EventKind::SessionAppears, at, session, q.key);
     sortEvents(s);
+    return s;
+}
+
+Scene bare(int sessions, State state)
+{
+    constexpr std::array<std::size_t, 6> kShort{1, 8, 3, 10, 12, 13};
+
+    Scene scene;
+    scene.madeMs        = kSceneNow;
+    scene.quietBeforeMs = kSceneNow - kHour;
+    for (int i = 0; i < std::min(sessions, static_cast<int>(kShort.size())); ++i) {
+        const auto  at = kShort[static_cast<std::size_t>(i)];
+        MadeSession m  = kSessions[at];
+        m.state        = state;
+        m.calls        = 0;
+        m.quietFor     = 20 * kSecond;
+        wet::Session s = makeSession(static_cast<int>(at), m);
+        s.before       = state;
+        s.stateMs      = kSceneNow - 9 * kMinute;
+        scene.sessions.push_back(std::move(s));
+    }
+    return scene;
+}
+
+Scene withNode(Scene s, int session, NodeKind kind, std::int64_t atMs, Outcome outcome)
+{
+    const MadeWords    w     = wordsOf(kind);
+    const std::string  id    = "made-up-node-" + std::to_string(s.nodes.size()) + "-" + std::to_string(session);
+    const wet::Key     key   = wet::keyOf(id);
+    const bool         ended = outcome == Outcome::Done || outcome == Outcome::Failed;
+    int                work  = -1;
+    if (outcome == Outcome::Running && (kind == NodeKind::Background || kind == NodeKind::Monitor)) {
+        wet::Work box;
+        box.key         = key;
+        box.kind        = kind == NodeKind::Monitor ? WorkKind::Monitor : WorkKind::Shell;
+        box.session     = session;
+        box.tool        = text(w.name);
+        box.label       = text(w.object);
+        box.startedMs   = atMs;
+        box.life.bornMs = atMs;
+        work            = static_cast<int>(s.work.size());
+        s.work.push_back(std::move(box));
+    }
+    addNode(s, kind, key, atMs, session, w.name, w.object, outcome, ended ? atMs + 700 : 0).work = work;
+    sortNodes(s);
+    return s;
+}
+
+Scene kinds(int from, int to, int sessions)
+{
+    Scene s = bare(sessions, State::Working);
+    for (int i = from; i < to; ++i) {
+        const auto kind = static_cast<NodeKind>(i);
+        const bool runs = kind == NodeKind::Background || kind == NodeKind::Monitor;
+        s = withNode(std::move(s), (i - from) % std::max(sessions, 1), kind, kSceneNow - 14'000 - (i - from) * 1500,
+                     runs ? Outcome::Running : isCall(kind) ? Outcome::Done : Outcome::None);
+    }
+    return s;
+}
+
+Scene readyFor(Scene s, wet::EventKind kind, int session)
+{
+    if (kind == wet::EventKind::AgentFinishes) {
+        wet::Agent a;
+        a.key         = wet::keyOf("made-up-finishing-agent");
+        a.session     = session;
+        a.type        = text(kAgents[0].type);
+        a.task        = text(kAgents[0].task);
+        a.running     = true;
+        a.lastCallMs  = s.madeMs - 20 * kSecond;
+        a.life.bornMs = s.madeMs - 2 * kMinute;
+        s.agents.push_back(std::move(a));
+    } else if (kind == wet::EventKind::ResultArrives) {
+        addNode(s, NodeKind::Shell, wet::keyOf("made-up-awaited-call"), s.madeMs - 20 * kSecond, session, "Bash",
+                "git diff --stat", Outcome::Running);
+        sortNodes(s);
+    }
+    return s;
+}
+
+Scene withEvent(Scene s, wet::EventKind kind, std::int64_t atMs, int session)
+{
+    using wet::EventKind;
+    wet::Session&  q     = s.sessions[static_cast<std::size_t>(session)];
+    const int      to    = session == 0 ? 1 : 0;
+    const wet::Key key   = wet::keyOf("made-up-event-" + std::to_string(static_cast<int>(kind)));
+    const auto     turns = [&](State state) {
+        q.before  = state == State::Working ? State::Idle : State::Working;
+        q.state   = state;
+        q.stateMs = atMs;
+    };
+    const auto message = [&](std::int64_t launched) {
+        wet::Message m;
+        m.key  = key;
+        m.atMs = m.seenMs = launched;
+        m.from = session;
+        m.to   = to;
+        m.words = text("The station list is final");
+        addEvent(s, EventKind::MessageCharges, launched - 700, session, key);
+        addEvent(s, EventKind::MessageLaunches, launched, session, key, -1, to);
+        addEvent(s, EventKind::MessageLands, launched + wet::kFlyMs, session, key, -1, to);
+        s.messages.push_back(std::move(m));
+    };
+
+    switch (kind) {
+    case EventKind::SessionAppears:
+        q.life.bornMs = atMs;
+        addEvent(s, kind, atMs, session, q.key);
+        break;
+    case EventKind::SessionEnds:
+        q.life.goneMs = atMs;
+        addEvent(s, kind, atMs, session, q.key);
+        break;
+    case EventKind::SessionWaits:
+        turns(State::NeedsYou);
+        q.attention = text("asks: Which of the two lamp schedules should win?");
+        addEvent(s, kind, atMs, session, q.key);
+        break;
+    case EventKind::SessionRests:
+        turns(State::Idle);
+        addEvent(s, kind, atMs, session, q.key);
+        break;
+    case EventKind::SessionWakes:
+        turns(State::Working);
+        addEvent(s, kind, atMs, session, q.key);
+        break;
+    case EventKind::AgentBorn: {
+        wet::Agent a;
+        a.key         = key;
+        a.session     = session;
+        a.type        = text(kAgents[1].type);
+        a.task        = text(kAgents[1].task);
+        a.running     = true;
+        a.life.bornMs = atMs;
+        addEvent(s, kind, atMs, session, key, static_cast<int>(s.agents.size()));
+        s.agents.push_back(std::move(a));
+        break;
+    }
+    case EventKind::AgentFinishes:
+        for (std::size_t i = 0; i < s.agents.size(); ++i) {
+            wet::Agent& a = s.agents[i];
+            if (a.session != session || !a.running)
+                continue;
+            a.running     = false;
+            a.life.goneMs = atMs;
+            addEvent(s, kind, atMs, session, a.key, static_cast<int>(i));
+            break;
+        }
+        break;
+    case EventKind::CallStarts:
+        q.calls.push_back(atMs);
+        q.lastMs = q.lastCallMs = atMs;
+        addNode(s, NodeKind::Read, key, atMs, session, "Read", "line_reader.cpp", Outcome::Running);
+        addEvent(s, kind, atMs, session, key);
+        break;
+    case EventKind::ResultArrives:
+        for (wet::Node& n : s.nodes) {
+            if (n.session != session || n.outcome != Outcome::Running || n.work >= 0)
+                continue;
+            n.outcome = Outcome::Done;
+            n.endMs = n.endSeenMs = atMs;
+            addEvent(s, kind, atMs, session, n.key, n.agent);
+            break;
+        }
+        break;
+    case EventKind::MessageLaunches: message(atMs); break;
+    case EventKind::MessageLands:    message(atMs - wet::kFlyMs); break;
+    case EventKind::MessageFails:
+        addEvent(s, EventKind::MessageCharges, atMs - 1400, session, key);
+        addEvent(s, kind, atMs, session, key);
+        break;
+    default:
+        // SessionCompacts, MessageCharges, and one that is new.
+        addEvent(s, kind, atMs, session, kind == EventKind::MessageCharges ? key : q.key);
+        break;
+    }
+    sortEvents(s);
+    sortNodes(s);
+    return s;
+}
+
+Scene everyKind()
+{
+    using wet::EventKind;
+    Scene s = kinds(0, wet::kNodeKinds, 6);
+    for (int i = 0; i < wet::kEventKinds; ++i) {
+        const auto kind = static_cast<EventKind>(i);
+        const int  who  = kind == EventKind::SessionWaits     ? 1
+                          : kind == EventKind::SessionRests   ? 2
+                          : kind == EventKind::SessionAppears ? 3
+                          : kind == EventKind::SessionEnds    ? 4
+                          : kind == EventKind::SessionWakes   ? 5
+                                                              : 0;
+        s = withEvent(readyFor(std::move(s), kind, who), kind, kSceneNow - 600 - (i * 700) % 9000, who);
+    }
     return s;
 }
 
@@ -964,6 +1502,7 @@ bool loadScene(const std::string& file, Scene& out, std::string& error)
     }
     std::stable_sort(out.calls.begin(), out.calls.end(),
                      [](const wet::Call& a, const wet::Call& b) { return a.atMs < b.atMs; });
+    sortNodes(out);
     for (wet::Session& s : out.sessions) {
         std::sort(s.calls.begin(), s.calls.end());
         s.lastCallMs = s.calls.empty() ? 0 : s.calls.back();
