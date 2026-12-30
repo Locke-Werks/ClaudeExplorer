@@ -6,11 +6,11 @@ Status: name and looks are settled by the user. The rest is for approval.
 
 A live wallpaper that shows what every Claude Code session on this machine is doing, as a dense science fiction picture: an AI brain at work. It is there to be looked at. Claude Explorer stays the tool to read and click in.
 
-Wetware is its own app in this repository, with its own name, icon, settings and installer. It shares the code that reads sessions and draws with its own GPU renderer. It ships with nine looks: the first release had eight, and Classic, the canvas of Claude Explorer, came later.
+Wetware is its own app in this repository, with its own name, icon, settings and installer. It shares the code that reads sessions and draws with its own GPU renderer. It ships with eighteen looks: the first release had eight, Classic, the canvas of Claude Explorer, came later, and then nine of solid, lit matter: Datum, Kiln, Quipu, Intaglio, Firn, Meniscus, Counterpoise, Catalogue and Telex, described in `2026-12-29-wetware-new-looks.md`.
 
 ## Goals
 
-- Nine looks that differ in structure, motion and material, not only in color.
+- Eighteen looks that differ in structure, motion and material, not only in color.
 - Everything that looks like information is information: each text, number, node, link, pulse and streak comes from a real session.
 - Terminal boxes, task lists, tool calls, labels and rings stay. Messages between sessions are streaks of light.
 - It runs all day beside games, a video encoder and local models on one RTX 4090 without anyone noticing its cost.
@@ -112,7 +112,7 @@ cx_sessions   (exists)  registry, hook log, transcripts, tasks, messages -> boar
          feed      one thread: watches files, builds the board, publishes snapshots
          scene     what is on screen, with stable identity and transitions
          layout    the collision rule, on the feed thread
-         looks/    nine modules
+         looks/    eighteen modules
          render    device, atlas, instance buffer, bloom, tone mapping
          host      windows per monitor, attach, swap chains, pausing
          shell     tray icon, settings, single instance, start with Windows
@@ -629,7 +629,7 @@ The budget for every look is 2 ms a frame at 2940x1848, as the 95th percentile, 
 
 The values with motion come from three runs each over the whole recorded stretch, with about 10 percent other load on the card. Cerebrum was over the budget in one of three runs, so it has no reserve. Its slow moments did not repeat at the same places, which points to the other load. If it has to become cheaper, its haze and the folds of the brain are the largest parts.
 
-Medians by GPU timestamps on the RTX 4090 with no game running, drawn offscreen, so the cost of showing the picture is not included. Memory on the card was about 115 MB, the budget is 300 MB. Building a frame on the processor has a budget of 4 ms as the 95th percentile. Ridgeline took 4.6 ms in the still picture version and has to become cheaper.
+Medians by GPU timestamps on the RTX 4090 with no game running, drawn offscreen, so the cost of showing the picture is not included. Memory on the card was about 115 MB, the budget is 300 MB, and 450 MB for the looks with solids: four samples a pixel and a shadow map take that much, and it is given back about ten seconds after a switch to another look. Building a frame on the processor has a budget of 4 ms as the 95th percentile. Ridgeline took 4.6 ms in the still picture version and has to become cheaper.
 
 **First live run** on the desktop, 60 Hz and HDR: Cerebrum 58.6 frames a second with 31 frames over 25 ms, Cortex 59.4 with 10, and single gaps of up to 234 ms. Building a frame never took more than 1.3 ms in Cerebrum, so the drawing code was not the cause. Suspected are the missing reserve of a finished frame and the lowest GPU priority. The app therefore uses three buffers with one in reserve and normal priority. A steady 60 is not proven until it has run on the desktop that way. Not measured either: the effect on a running game, on the encoder and on a local model. Stage 4 measures all three, with the wallpaper visible on a second monitor.
 
