@@ -404,7 +404,7 @@ public:
         dist_       = e.dist;
         camera(f, e.dist, {e.x, 0, 0}, e.yaw, e.pitch, e.roll);
         f.style.vignette = .35f;
-        f.style.bloom    = .035f;   // more would lay a veil over dark print on bright paper
+        f.style.bloom    = .018f;   // more would lay a veil over dark print on bright paper
         f.style.fogLen   = 1e6f;
         // The half see-through tape lies below its own print.
         s.glassAt = g.inst.size();
@@ -667,7 +667,7 @@ private:
         const int line    = pushLine(way);
 
         const bool slack = q.state == State::Awaiting || (q.before == State::Awaiting && a.turn < 1);
-        const Col  paper = mix(Col{.52f, .455f, .345f, 1}, Col{.075f, .076f, .08f, 1}, m.dark);
+        const Col  paper = mix(Col{.84f, .745f, .58f, 1}, Col{.054f, .055f, .058f, 1}, m.dark);
         Mat        mat{.color = paper, .rough = .82f, .soft = lerp(.8f, .15f, m.dark), .kind = 1, .scale = hw};
         mat.p[0] = static_cast<float>(numbers);
         mat.p[1] = static_cast<float>(line);
@@ -675,7 +675,7 @@ private:
         mat.p[3] = std::min(hang / 70, 1.f);
         if (slack)
             // Paper gets thin before light falls through it, so that nothing jumps.
-            mat.color = mix(Col{paper.r, paper.g, paper.b, .97f}, Col{.20f, .22f, .24f, .30f}, m.slack);
+            mat.color = mix(Col{paper.r, paper.g, paper.b, .97f}, Col{.066f, .074f, .086f, .62f}, m.slack);
         s.mesh(band_, {}, {}, {1, 1, 1}, mat, true, slack);
 
         roll(a, way[0], way[1], hw, in + V3{lead + side, 0, 0}, share, amber);
@@ -776,11 +776,11 @@ private:
         const auto     spot = [&](float x, float y) { return tl + V3{(kPad + x) * k, y * k, 0}; };
         // Dark print on paper, pale on what is dark or half see-through.
         const auto tone = [&](Col dark, Col pale) { return fade(mix(dark, pale, a.form.pale), a.words); };
-        const Col  dark = tone(ink(.012f, .013f, .018f), ink(.80f, .82f, .85f));
+        const Col  dark = tone(ink(.003f, .003f, .004f), ink(.92f, .94f, .97f));
         // Little light is left for shades of the pale print: dimmed, all of it is equally pale.
-        const Col  mid  = tone(ink(.040f, .035f, .030f), mix(ink(.80f, .82f, .85f), ink(.52f, .54f, .56f), g.level));
+        const Col  mid  = tone(ink(.010f, .008f, .007f), mix(ink(.80f, .82f, .85f), ink(.74f, .76f, .79f), g.level));
         const AtLevel level(g, printLevel(g.level, a.form.pale));
-        const Col  call = fade(ink(.56f, .004f, .003f), a.words);
+        const Col  call = fade(ink(.118f, .0f, .0f), a.words);
         g.busy          = q.state == State::Working;
 
         const bool  asks    = q.state == State::NeedsYou;
@@ -805,7 +805,7 @@ private:
             --left;
         }
         if (left > 0)
-            left -= shared(a, spot(0, y), maxW, tone(ink(.17f, .042f, .0f), ink(1, .42f, .08f)));
+            left -= shared(a, spot(0, y), maxW, tone(ink(.092f, .017f, .0f), ink(1, .42f, .08f)));
         if (const int rows = std::min(left, static_cast<int>(q.rows.size())); rows > 0) {
             // Empty rows would leave holes in the little there is.
             std::vector<Row> said;
@@ -942,7 +942,7 @@ private:
             }
             measure(way);
             const float runs = on ? 1.f : 0.f;
-            Mat mat{.color = mix(Col{.07f, .071f, .075f, 1}, Col{.42f, .37f, .285f, 1}, runs), .rough = .85f,
+            Mat mat{.color = mix(Col{.07f, .071f, .075f, 1}, Col{.78f, .69f, .54f, 1}, runs), .rough = .85f,
                     .soft = lerp(.1f, .7f, runs), .kind = 4, .scale = kStripHw * kk * smooth(0, .2f, there)};
             mat.p[1] = static_cast<float>(pushLine(way));
             mat.p[2] = kStripPoints;
@@ -952,7 +952,7 @@ private:
                 continue;
 
             const AtLevel print(g, printLevel(g.level, on ? 0.f : 1.f));
-            const Col   c0 = fade(on ? ink(.02f, .02f, .024f) : ink(.60f, .60f, .61f), words);
+            const Col   c0 = fade(on ? ink(.003f, .003f, .004f) : ink(.60f, .60f, .61f), words);
             const float room = (xb - xa - 20) * kk;
             const V3    o    = seen(dist_, xa + 12, yy + 5, z) + V3{0, 0, -2.5f};
             const float used = g.text(Font::Mono, size, o, kX, kY, c0, text, room - restW * kk);
@@ -1074,7 +1074,7 @@ private:
                 q.o  = at(x, y) + V3{0, 0, -3};
                 return true;
             };
-            const Col black = ink(.012f, .012f, .018f);
+            const Col black = ink(.003f, .003f, .004f);
             g.pathText(Font::Body, kSize27, black, lines[i], [&](float pen, float adv, Canvas::Pen& q) {
                 if (pen + adv > stop)
                     return false;
