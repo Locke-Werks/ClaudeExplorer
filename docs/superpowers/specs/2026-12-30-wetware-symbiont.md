@@ -204,8 +204,8 @@ A node stays with its title until it lets go for want of room, and at least whil
 | The words of thinking | Not in the transcript in readable form, and private |
 | Progress inside a running call | Claude Code writes nothing down until it returns. A background shell shows its last line |
 | Repeated `mode`, `permission-mode`, `last-prompt`, `custom-title`, `ai-title`, `agent-name`, `session-owner` records | They are written again without a change. A change of mode and the name of a session are shown |
-| `file-history-snapshot`, `file-history-delta`, `cost-state`, `call-started`, `declined-call`, `tools-used`, `bridge-session`, `agent-setting`, `derived-from`, `fork-context-ref`, `data-flow-*`, `api-request*` | Bookkeeping of Claude Code about something that has its own record |
-| Attachments `skill_listing`, `deferred_tools_*`, `mcp_instructions_delta`, `environment`, `date`, `session_context`, `output_style*`, `total_tokens_reminder`, `thinking_drop`, `command_permissions`, `read_truncation_notice`, `remote_session_change`, `critical_system_reminder`, `silent_turn_reminder`, `hook_success` | Put in by Claude Code itself with each turn, not something that happened |
+| `file-history-snapshot`, `file-history-delta`, `cost-state`, `call-started`, `declined-call`, `tools-used`, `bridge-session`, `agent-setting`, `derived-from`, `fork-context-ref`, `data-flow-*`, `api-request*`, `atis-latch`; `dequeue` and `remove` of the queue | Bookkeeping of Claude Code about something that has its own record |
+| Attachments `skill_listing`, `deferred_tools_*`, `mcp_instructions_delta`, `environment`, `date`, `session_context`, `output_style*`, `total_tokens_reminder`, `thinking_drop`, `command_permissions`, `read_truncation_notice`, `remote_session_change`, `critical_system_reminder`, `silent_turn_reminder`, `hook_success`, `prompt_snapshot`, `credential_org`, `agent_listing_delta` | Put in by Claude Code itself with each turn, not something that happened |
 | Sessions on other machines and in the cloud | Their records are not on this machine |
 
 A record or tool that is in none of these tables gets the node Other or Tool with its own name.
