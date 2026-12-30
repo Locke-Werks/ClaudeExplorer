@@ -3,10 +3,12 @@
 #include "agent_board.h"
 #include "agent_message.h"
 #include "conflict_edges.h"
+#include "feed/records.h"
 #include "scene/scene.h"
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -50,6 +52,14 @@ struct Reading {
     std::map<std::string, std::vector<gui::OutputLine>> rows;   // by session id
     std::map<std::string, Result>  results;                     // by tool_use_id
     std::map<std::string, Send>    sends;                       // by tool_use_id
+
+    // What the transcripts say, all of the last hour each time. The lists belong to
+    // the RecordReader and are only read during update().
+    struct Records {
+        std::string                session, agent;   // agent empty for the session's own
+        const std::vector<Record>* list = nullptr;
+    };
+    std::vector<Records> records;
 };
 
 class SceneKeeper {
@@ -83,6 +93,17 @@ public:
     // At most that many tool boxes for each session, the newest.
     static constexpr std::size_t kToolBoxes = 16;
 
+    // A node or its end that is noticed later than that is old news and not
+    // animated: a session that was resumed brings a whole hour with it.
+    static constexpr std::int64_t kNewsMs = 15'000;
+
+    // How long after its call returned a background shell may take to show up on
+    // the board.
+    static constexpr std::int64_t kTaskMs = 10'000;
+
+    // A compaction that has not ended after that long never will.
+    static constexpr std::int64_t kCompactMs = 600'000;
+
 private:
     // Everything refers to everything by id in here. Indices are made last.
     struct SessionEntry {
@@ -100,6 +121,7 @@ private:
         std::string  session, id, agent;
         Work         w;
         std::int64_t endsMs   = 0;   // a monitor's deadline
+        std::int64_t endedMs  = 0;   // a shell or monitor: when it did
         bool         returned = false;
     };
     struct TasksEntry {
@@ -130,6 +152,67 @@ private:
         std::string  tool;
         std::int64_t atMs = 0;
     };
+
+    // A node, and what the log and the transcript have said about it so far. Most
+    // things are in both, and the later one finds the entry of the earlier.
+    struct NodeEntry {
+        std::vector<std::string> ids;    // it is in NodeBook::byId under each of them
+        std::string              agent;
+        std::string              said;   // the words as they came, to know the other half by
+        Node                     n;
+
+        bool         call       = false;
+        bool         loose      = false;   // a call whose line in the log has no tool_use_id
+        bool         fromLog    = false;
+        bool         fromRecord = false;
+        Outcome      result     = Outcome::None;   // by the transcript
+        std::int64_t returnedMs = 0;               // when the call returned, 0 before that
+        bool         told       = false;           // its ResultArrives
+        std::string  task;                         // the background shell or monitor it opened
+        bool         worked = false;               // that was on the board
+    };
+    struct OpenedTask {
+        std::string  id;
+        std::int64_t atMs = 0;
+    };
+    // The nodes of one session, its subagents' included.
+    struct NodeBook {
+        std::vector<std::unique_ptr<NodeEntry>>       nodes;   // by time
+        std::unordered_map<std::string, NodeEntry*>   byId;
+        std::unordered_map<std::string, OpenedTask>   tasks;   // of calls that are not here yet, by tool_use_id
+        std::unordered_map<std::string, std::int64_t> turns;   // the last end or start of one, by agent
+    };
+    // The half of an event that is looking for the other one.
+    struct Half {
+        std::string  agent;
+        NodeKind     kind = NodeKind::Other;
+        std::string  name, said;
+        std::int64_t atMs    = 0;
+        bool         call    = false;
+        bool         loose   = false;
+        bool         fromLog = false;
+    };
+
+    void takeNodes(const Reading& r);
+    void takeLine(const gui::AgentEvent& e);
+    void takeTask(NodeBook& book, NodeEntry& e, const OpenedTask& task);
+    void takeCompacted(NodeBook& book, const gui::AgentEvent& e, const std::string& id);
+    void takeRecord(NodeBook& book, const Reading::Records& from, const Record& record);
+    void takeOldTasks();
+    void settle(NodeBook& book, const SessionEntry& session);
+    void dropOldNodes();
+
+    NodeEntry&   addNode(NodeBook& book, const std::string& session, const std::string& id, NodeKind kind,
+                         std::int64_t atMs);
+    NodeEntry*   otherHalf(const NodeBook& book, const Half& half) const;
+    NodeEntry*   nodeOf(const std::string& session, const std::string& toolUseId) const;
+    void         setOutcome(NodeEntry& e, Outcome outcome, std::int64_t endMs) const;
+    bool         shown(const NodeEntry& e) const;
+    std::int64_t seenFor(std::int64_t atMs) const;
+    // Where the sessions, the subagents and the running shells are in the scene. The
+    // last two by session and id.
+    using Index = std::unordered_map<std::string, int>;
+    void buildNodes(Scene& out, const Index& sessions, const Index& agents, const Index& shells) const;
 
     void takeLog(const Reading& r);
     void takeSessions(const Reading& r);
@@ -165,6 +248,7 @@ private:
     std::vector<CallEntry>    calls_;
     std::vector<MessageEntry> messages_;
     std::vector<EventEntry>   events_;
+    std::map<std::string, NodeBook> books_;   // by session, also of those that are not here
 
     std::set<std::string>                         knownCalls_;
     std::unordered_map<std::string, std::int64_t> ended_;       // SessionEnd, by session

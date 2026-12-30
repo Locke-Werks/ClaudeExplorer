@@ -467,6 +467,48 @@ TEST(feedShowsACallAndItsResult)
     CHECK(got.wait([](const Scene& s) { return s.sessions.size() == 2 && told(s, EventKind::SessionAppears); }));
 }
 
+TEST(feedReadsTheTranscriptsByItself)
+{
+    Home               h;
+    Scenes             got;
+    const std::int64_t before = unixNowMs() - 60'000;
+    add(h.files.ownLog, logLine(before, "c0"));
+    add(h.transcript(kA), used("c0", "Read", R"({"file_path":"C:\\made-up\\one.txt"})", before)
+                              + returned("c0", "made up", before + 10));
+    SessionFeed feed(h.files, got.sink());
+
+    const auto done = [](const Scene& s, std::size_t count) {
+        return s.nodes.size() == count && s.nodes.back().outcome == Outcome::Done;
+    };
+    const ScenePtr old = got.wait([&](const Scene& s) { return done(s, 1); });
+    CHECK(old && old->events.empty() && old->nodes[0].endSeenMs == 0 && old->nodes[0].endMs == before + 10);
+
+    // A call that takes longer than its box stays, or one without a line in the log:
+    // only the transcript grows.
+    Sleep(300);
+    const std::int64_t at = unixNowMs();
+    add(h.transcript(kA), used("c1", "Read", R"({"file_path":"C:\\made-up\\two.txt"})", at));
+    const ScenePtr called = got.wait([](const Scene& s) { return s.nodes.size() == 2; }, 2500);
+    CHECK(called && called->nodes[1].outcome == Outcome::Running && called->nodes[1].seenMs >= at);
+    add(h.transcript(kA), returned("c1", "made up", unixNowMs()));
+    const ScenePtr back = got.wait([&](const Scene& s) { return done(s, 2); }, 2500);
+    CHECK(back && back->nodes[1].endSeenMs != 0 && told(*back, EventKind::ResultArrives));
+    CHECK(back && back->nodes[1].object.str() == "two.txt");
+}
+
+TEST(feedIsStillWhenNothingChanges)
+{
+    Home   h;
+    Scenes got;
+    add(h.transcript(kA), used("c0", "Read", "{}", unixNowMs() - 60'000));
+    SessionFeed feed(h.files, got.sink());
+    CHECK(got.wait([](const Scene& s) { return s.nodes.size() == 1; }));
+    Sleep(500);
+    const std::size_t count = got.count();
+    Sleep(3000);
+    CHECK_NOTE(got.count() == count, std::to_string(got.count() - count));
+}
+
 TEST(feedShowsAMessage)
 {
     Home h;

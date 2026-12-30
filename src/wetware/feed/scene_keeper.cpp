@@ -147,6 +147,66 @@ std::vector<Todo> ordered(const std::vector<gui::TodoItem>& items)
     return out;
 }
 
+// The hook writes down what it was given, and older ones no tool_use_id.
+std::string callId(const gui::AgentEvent& e)
+{
+    return !e.toolUseId.empty() ? e.toolUseId
+                                : e.sessionId + "/" + std::to_string(e.tsMs) + "/" + e.tool + "/" + e.detail;
+}
+
+bool saysWork(NodeKind k)
+{
+    return k == NodeKind::Background || k == NodeKind::Monitor;
+}
+
+bool ended(Outcome o)
+{
+    return o == Outcome::Done || o == Outcome::Failed;
+}
+
+// Events that have their sign from the board or from the transcript. Two logs of
+// different age can hold more of them than wethook registers.
+bool isToldElsewhere(std::string_view event)
+{
+    static constexpr std::string_view kEvents[] = {
+        "PostToolUse", "PostToolUseFailure", "PostToolBatch", "PermissionDenied", "StopFailure",
+        "SubagentStart", "SubagentStop", "TaskCreated", "TaskCompleted", "PostCompact", "PreModelSwitch",
+        "PostModelSwitch", "UserPromptExpansion", "PreSkillShellCommand", "InstructionsLoaded", "CwdChanged",
+        "FileChanged", "SessionEnd", "MessageDisplay", "Setup", "ElicitationResult", "DirectoryAdded",
+        "WorktreeCreate", "WorktreeRemove",
+    };
+    return std::find(std::begin(kEvents), std::end(kEvents), event) != std::end(kEvents);
+}
+
+// Whether two versions of a prompt are the same one. Either may be cut, with a mark
+// at the cut or, when it is long, without.
+bool sameWords(std::string_view a, std::string_view b)
+{
+    constexpr std::size_t kLong = 24;
+
+    const auto stem = [](std::string_view s, bool& cut) {
+        for (const std::string_view mark : {std::string_view("..."), std::string_view("\xE2\x80\xA6")}) {
+            if (s.ends_with(mark)) {
+                s.remove_suffix(mark.size());
+                cut = true;
+            }
+        }
+        while (!s.empty() && s.back() == ' ')
+            s.remove_suffix(1);
+        return s;
+    };
+    bool cutA = false, cutB = false;
+    a = stem(a, cutA);
+    b = stem(b, cutB);
+    if (a.empty() || b.empty())
+        return false;
+    if (a.size() > b.size()) {
+        std::swap(a, b);
+        std::swap(cutA, cutB);
+    }
+    return b.starts_with(a) && (a.size() == b.size() || cutA || a.size() >= kLong);
+}
+
 template <class Entries, class Same>
 auto* findIn(Entries& entries, Same&& same)
 {
@@ -244,9 +304,11 @@ Scene SceneKeeper::update(const Reading& r)
     takeLog(r);
     takeSessions(r);
     takeCalls(r);
+    takeNodes(r);
     takeResults(r);
     takeMessages(r);
     dropOld();
+    dropOldNodes();
     findNextChange();
     started_ = true;
     return build(r);
@@ -494,6 +556,7 @@ void SceneKeeper::takeTasks(const gui::AgentCard& card)
         }
         if (fresh)
             arrive(e->w.life);
+        e->endedMs      = 0;
         const auto call = opened_.find(id + "/" + t.id);
         const bool have = call != opened_.end();
         e->w.tool       = words(have ? shortTool(call->second.tool) : gui::taskKindLabel(t.kind));
@@ -512,9 +575,10 @@ void SceneKeeper::takeTasks(const gui::AgentCard& card)
             continue;
         if (at != known.end())
             e.w.rows = rowsFrom(at->second->lines, e.w.rows, seenNow());
+        e.endedMs = now_;
         if (e.w.kind == WorkKind::Shell) {
-            const std::int64_t written = at != known.end() ? at->second->lastOutputMs : 0;
-            tell(EventKind::ResultArrives, recent(written), id, e.w.key, e.agent);
+            e.endedMs = recent(at != known.end() ? at->second->lastOutputMs : 0);
+            tell(EventKind::ResultArrives, e.endedMs, id, e.w.key, e.agent);
         }
         leave(e.w.life);
     }
@@ -551,9 +615,7 @@ void SceneKeeper::takeCalls(const Reading& r)
     for (const gui::AgentEvent& e : r.log) {
         if (e.event != "PreToolUse" || e.tsMs <= now_ - kHourMs)
             continue;
-        const std::string id = !e.toolUseId.empty()
-                                   ? e.toolUseId
-                                   : e.sessionId + "/" + std::to_string(e.tsMs) + "/" + e.tool + "/" + e.detail;
+        const std::string id = callId(e);
         if (!knownCalls_.insert(id).second)
             continue;
 
@@ -638,7 +700,510 @@ void SceneKeeper::takeResults(const Reading& r)
         e.returned               = true;
         const std::int64_t atMs = at->second.atMs > 0 ? std::min(at->second.atMs, now_) : now_;
         e.w.rows = rowsFrom(at->second.rows, {}, seen_ && atMs >= quietMs_ ? now_ : 0);
+        // Its record may have come first.
+        NodeEntry* const node = nodeOf(e.session, e.id);
+        if (node && std::exchange(node->told, true))
+            continue;
         tell(EventKind::ResultArrives, atMs, e.session, e.w.key, e.agent);
+    }
+}
+
+// ---------------------------------------------------------------------- nodes
+
+std::int64_t SceneKeeper::seenFor(std::int64_t atMs) const
+{
+    return seen_ && atMs >= quietMs_ && now_ - atMs <= kNewsMs ? now_ : 0;
+}
+
+SceneKeeper::NodeEntry* SceneKeeper::nodeOf(const std::string& sessionId, const std::string& toolUseId) const
+{
+    const auto book = books_.find(sessionId);
+    if (book == books_.end())
+        return nullptr;
+    const auto at = book->second.byId.find(toolUseId);
+    return at == book->second.byId.end() ? nullptr : at->second;
+}
+
+SceneKeeper::NodeEntry& SceneKeeper::addNode(NodeBook& book, const std::string& sessionId, const std::string& id,
+                                             NodeKind kind, std::int64_t atMs)
+{
+    auto entry    = std::make_unique<NodeEntry>();
+    entry->n.key  = keyOf("node:" + sessionId + "/" + id);
+    entry->n.kind = kind;
+    entry->n.atMs = std::min(atMs, now_);
+    entry->n.seenMs = seenFor(entry->n.atMs);
+    entry->ids.push_back(id);
+
+    NodeEntry& e  = *entry;
+    book.byId[id] = &e;
+    const auto at = std::upper_bound(book.nodes.begin(), book.nodes.end(), e.n.atMs,
+                                     [](std::int64_t ms, const auto& x) { return ms < x->n.atMs; });
+    book.nodes.insert(at, std::move(entry));
+    return e;
+}
+
+// The entry that the other source has made for the same event, null when there is none
+// yet. The two write it down at slightly different times.
+SceneKeeper::NodeEntry* SceneKeeper::otherHalf(const NodeBook& book, const Half& half) const
+{
+    constexpr std::int64_t kNear     = 60'000;
+    constexpr std::int64_t kTurnMs   = 30'000;   // Stop hooks can take their time
+    constexpr std::int64_t kQueueMs  = 10'000;
+    constexpr std::int64_t kCallMs   = 5000;
+    constexpr std::int64_t kToldMs   = 3000;
+    constexpr std::int64_t kAtOnceMs = 1500;     // nobody types two prompts in that
+    constexpr std::int64_t kLast     = 1'000'000'000;
+
+    // How far apart they are, below 0 when they are not the same.
+    const auto apart = [&](const NodeEntry& e) -> std::int64_t {
+        const std::int64_t d   = half.fromLog ? e.n.atMs - half.atMs : half.atMs - e.n.atMs;
+        const std::int64_t far = std::abs(d);
+        if (half.call || e.call) {
+            const bool same = half.call && e.call && (half.loose || e.loose) && half.name == e.n.name.str();
+            return same && far <= kCallMs ? far : -1;
+        }
+
+        const NodeKind log    = half.fromLog ? half.kind : e.n.kind;
+        const NodeKind record = half.fromLog ? e.n.kind : half.kind;
+        if (log == NodeKind::TurnEnds)
+            return record == log && far <= kTurnMs ? far : -1;
+        if (log == NodeKind::Compaction) {
+            // The transcript has only the end of it.
+            if (record != log)
+                return -1;
+            if (!half.fromLog && e.n.endMs != 0)
+                return std::min(far, std::abs(half.atMs - e.n.endMs)) <= kNear ? far : -1;
+            return d >= -kCallMs && d <= kCompactMs ? far : -1;
+        }
+        if (log != NodeKind::Prompt && log != NodeKind::Told)
+            return -1;
+
+        const std::string& typed = half.fromLog ? half.said : e.said;
+        const std::string& told  = half.fromLog ? e.said : half.said;
+        const bool         same  = sameWords(typed, told);
+        switch (record) {
+        case NodeKind::Prompt:
+            return same && far <= kNear ? far : far <= kAtOnceMs ? kLast + far : -1;
+        case NodeKind::Told:
+            return same && far <= kNear ? far : log == NodeKind::Told && far <= kToldMs ? kLast + far : -1;
+        case NodeKind::Queued:
+            return same && far <= kQueueMs ? far : -1;
+        case NodeKind::Skill: {
+            // A slash command.
+            if (!typed.starts_with('/'))
+                return -1;
+            const std::string_view name    = std::string_view(typed).substr(1, typed.find(' ') - 1);
+            const std::string      command = half.fromLog ? e.n.name.str() + " " + told : half.name + " " + told;
+            return !name.empty() && command.find(name) != std::string::npos && far <= kQueueMs ? far : -1;
+        }
+        default:
+            return -1;
+        }
+    };
+
+    const std::int64_t reach = half.kind == NodeKind::Compaction ? kCompactMs + kNear : kNear;
+    const auto         from  = std::lower_bound(book.nodes.begin(), book.nodes.end(), half.atMs - reach,
+                                                [](const auto& x, std::int64_t ms) { return x->n.atMs < ms; });
+    NodeEntry*   best = nullptr;
+    std::int64_t least = 0;
+    for (auto at = from; at != book.nodes.end() && (*at)->n.atMs <= half.atMs + reach; ++at) {
+        NodeEntry& e = **at;
+        if ((half.fromLog ? e.fromLog : e.fromRecord) || e.agent != half.agent)
+            continue;
+        const std::int64_t d = apart(e);
+        if (d >= 0 && (!best || d < least)) {
+            best  = &e;
+            least = d;
+        }
+    }
+    return best;
+}
+
+void SceneKeeper::setOutcome(NodeEntry& e, Outcome outcome, std::int64_t endMs) const
+{
+    Node& n = e.n;
+    if (!ended(outcome)) {
+        n.endMs = n.endSeenMs = 0;
+    } else if (n.endMs == 0) {
+        n.endMs     = std::min(endMs, now_);
+        n.endSeenMs = seenFor(n.endMs);
+    }
+    n.outcome = outcome;
+}
+
+void SceneKeeper::takeNodes(const Reading& r)
+{
+    for (const gui::AgentEvent& e : r.log)
+        takeLine(e);
+    for (const Reading::Records& from : r.records) {
+        if (!from.list || from.list->empty() || !session(from.session))
+            continue;
+        NodeBook& book = books_[from.session];
+        for (const Record& record : *from.list)
+            takeRecord(book, from, record);
+    }
+    takeOldTasks();
+    for (const SessionEntry& e : sessions_) {
+        if (const auto book = books_.find(e.id); book != books_.end())
+            settle(book->second, e);
+    }
+}
+
+void SceneKeeper::takeTask(NodeBook& book, NodeEntry& e, const OpenedTask& task)
+{
+    const std::string id = "task/" + task.id;
+    e.task               = task.id;
+    if (e.returnedMs == 0)
+        e.returnedMs = std::min(task.atMs, now_);
+    if (e.n.kind != NodeKind::Monitor)
+        e.n.kind = NodeKind::Background;
+    if (book.byId.emplace(id, &e).second)
+        e.ids.push_back(id);
+}
+
+// The log also says when a compaction is over, by a SessionStart of its own.
+void SceneKeeper::takeCompacted(NodeBook& book, const gui::AgentEvent& e, const std::string& id)
+{
+    constexpr std::int64_t kNear = 60'000;
+
+    for (auto at = book.nodes.rbegin(); at != book.nodes.rend(); ++at) {
+        NodeEntry& x = **at;
+        if (x.n.atMs < e.tsMs - kCompactMs)
+            break;
+        if (x.n.kind != NodeKind::Compaction)
+            continue;
+        const bool open = x.n.endMs == 0 && x.n.atMs <= e.tsMs;
+        if (!open && std::abs(x.n.endMs - e.tsMs) > kNear)
+            continue;
+        if (open)
+            setOutcome(x, Outcome::Done, e.tsMs);
+        book.byId[id] = &x;
+        x.ids.push_back(id);
+        return;
+    }
+    NodeEntry& x = addNode(book, e.sessionId, id, NodeKind::Compaction, e.tsMs);
+    x.fromLog    = true;
+    x.n.name     = TextMaker::make("compaction");
+    setOutcome(x, Outcome::Done, e.tsMs);
+}
+
+void SceneKeeper::takeLine(const gui::AgentEvent& e)
+{
+    if (e.sessionId.empty() || e.event.empty())
+        return;
+    if (e.event == "PostToolUse") {
+        if (e.task.empty() || e.toolUseId.empty())
+            return;
+        const OpenedTask task{e.task, e.tsMs};
+        if (NodeEntry* const node = nodeOf(e.sessionId, e.toolUseId))
+            takeTask(books_[e.sessionId], *node, task);
+        else
+            books_[e.sessionId].tasks[e.toolUseId] = task;
+        return;
+    }
+    if (isToldElsewhere(e.event) || e.tsMs <= now_ - kHourMs)
+        return;
+
+    const bool        call = e.event == "PreToolUse";
+    const std::string id   = call ? callId(e)
+                                  : "line/" + std::to_string(e.tsMs) + "/" + e.event + "/" + e.agentId + "/" + e.tool
+                                       + "/" + e.detail;
+    NodeBook&         book = books_[e.sessionId];
+    if (const auto known = book.byId.find(id); known != book.byId.end()) {
+        // The transcript was quicker. The box of the call has this key, see takeRecord.
+        known->second->fromLog = true;
+        return;
+    }
+    const auto turns = [&] {
+        std::int64_t& last = book.turns[e.agentId];
+        last               = std::max(last, e.tsMs);
+    };
+
+    Half half;
+    half.agent   = e.agentId;
+    half.atMs    = e.tsMs;
+    half.fromLog = true;
+    std::string object;
+    if (call) {
+        half.call  = true;
+        half.loose = e.toolUseId.empty();
+        half.kind  = kindOfTool(e.tool);
+        half.name  = nameOfTool(e.tool);
+        object     = objectOfTool(e.tool, e.detail);
+    } else if (e.event == "UserPromptSubmit") {
+        object    = gui::promptLine(e.detail);
+        half.kind = NodeKind::Prompt;
+        half.name = "prompt";
+        // In the tags or the words of Claude Code: nobody typed that.
+        if ((e.detail.starts_with('<') && !object.starts_with('<'))
+            || e.detail.starts_with("Another Claude session sent ")) {
+            half.kind = NodeKind::Told;
+            half.name = "message";
+        }
+    } else if (e.event == "SessionStart") {
+        if (e.detail == "compact") {
+            takeCompacted(book, e, id);
+            return;
+        }
+        turns();
+        half.kind = NodeKind::Starts;
+        half.name = "started";
+        object    = e.detail;
+    } else if (e.event == "Stop") {
+        turns();
+        half.kind = NodeKind::TurnEnds;
+        half.name = "turn ends";
+    } else if (e.event == "Notification" || e.event == "TeammateIdle") {
+        half.kind = NodeKind::Notice;
+        half.name = e.event == "Notification" ? "notice" : "idle";
+        object    = e.detail;
+    } else if (e.event == "PermissionRequest") {
+        half.kind = NodeKind::Permission;
+        half.name = "permission";
+        object    = e.tool.empty() ? e.detail : nameOfTool(e.tool);
+    } else if (e.event == "PreCompact") {
+        half.kind = NodeKind::Compaction;
+        half.name = "compaction";
+        object    = e.detail;
+    } else if (e.event == "Elicitation") {
+        half.kind = NodeKind::Elicit;
+        half.name = "asks";
+        object    = e.tool.empty() ? e.detail : e.tool;
+    } else if (e.event == "ConfigChange") {
+        half.kind = NodeKind::Config;
+        half.name = "config";
+        object    = e.detail.substr(e.detail.find_last_of("/\\") + 1);
+    } else {
+        half.name = e.event;
+        object    = e.detail;
+    }
+    half.said = cleanText(object);
+
+    if (NodeEntry* const other = otherHalf(book, half)) {
+        other->fromLog = true;
+        other->ids.push_back(id);
+        book.byId[id] = other;
+        return;
+    }
+
+    NodeEntry& node = addNode(book, e.sessionId, id, half.kind, e.tsMs);
+    node.agent      = e.agentId;
+    node.fromLog    = true;
+    node.call       = call;
+    node.loose      = half.loose;
+    node.n.name     = words(half.name);
+    node.n.object   = TextMaker::make(half.said);
+    node.said       = std::move(half.said);
+    if (half.kind == NodeKind::Compaction)
+        node.n.outcome = Outcome::Running;
+    if (!call)
+        return;
+    node.n.key     = keyOf("call:" + id);
+    node.n.outcome = Outcome::Running;
+    if (const auto task = book.tasks.find(id); task != book.tasks.end()) {
+        takeTask(book, node, task->second);
+        book.tasks.erase(task);
+    }
+}
+
+void SceneKeeper::takeRecord(NodeBook& book, const Reading::Records& from, const Record& record)
+{
+    if (record.id.empty())
+        return;
+    // Only these: what the transcript has before such a record is over by then, while a
+    // prompt in the log may have been typed into a turn that goes on.
+    if (record.kind == NodeKind::Prompt || record.kind == NodeKind::TurnEnds || record.kind == NodeKind::Interrupt) {
+        std::int64_t& last = book.turns[from.agent];
+        last               = std::max(last, record.atMs);
+    }
+
+    NodeEntry* e = nullptr;
+    if (const auto at = book.byId.find(record.id); at != book.byId.end()) {
+        e = at->second;
+    } else {
+        if (record.atMs <= now_ - kHourMs)
+            return;
+        Half half;
+        half.agent = from.agent;
+        half.kind  = record.kind;
+        half.name  = record.name;
+        half.said  = record.object;
+        half.atMs  = record.atMs;
+        half.call  = record.kind <= NodeKind::Tool && record.outcome != Outcome::None;
+        e          = otherHalf(book, half);
+        if (e) {
+            e->ids.push_back(record.id);
+            book.byId[record.id] = e;
+        } else {
+            e        = &addNode(book, from.session, record.id, record.kind, record.atMs);
+            e->agent = from.agent;
+            e->call  = half.call;
+            e->said  = record.object;
+            if (e->call) {
+                // A forked session has the calls of the other one in its transcript.
+                const bool copied = std::any_of(books_.begin(), books_.end(), [&](const auto& other) {
+                    return &other.second != &book && other.second.byId.contains(record.id);
+                });
+                if (!copied)
+                    e->n.key = keyOf("call:" + record.id);
+                e->n.outcome = Outcome::Running;
+            }
+        }
+        if (const auto task = book.tasks.find(record.id); task != book.tasks.end()) {
+            takeTask(book, *e, task->second);
+            book.tasks.erase(task);
+        }
+    }
+    e->fromRecord = true;
+
+    // A title that is there does not change by a letter when the record comes, but for
+    // what the log cannot know: how long a turn was, or what the task with a number is.
+    Node&      n    = e->n;
+    const bool keep = e->fromLog
+                   && ((e->call && record.kind != NodeKind::Tasks) || record.kind == NodeKind::Prompt);
+    const auto say  = [keep](Text& text, const std::string& now) {
+        if (!now.empty() && now != text.str() && (!keep || text.empty()))
+            text = words(now);
+    };
+    say(n.name, record.name);
+    say(n.object, record.object);
+    if (e->task.empty() || saysWork(record.kind))
+        n.kind = record.kind;
+
+    if (e->call) {
+        if (!ended(e->result))
+            e->result = record.outcome;
+        if (ended(record.outcome)) {
+            if (record.endMs > 0)
+                e->returnedMs = std::min(record.endMs, now_);
+            else if (e->returnedMs == 0)
+                e->returnedMs = now_;
+        }
+    } else if (record.kind == NodeKind::Compaction) {
+        if (record.outcome != Outcome::Running && n.endMs == 0)
+            setOutcome(*e, Outcome::Done, record.endMs > 0 ? record.endMs : record.atMs);
+    } else {
+        n.outcome = record.outcome;
+        n.endMs   = record.endMs;
+    }
+}
+
+// A shell can run for longer than an hour, and then its call is no longer read.
+void SceneKeeper::takeOldTasks()
+{
+    for (const WorkEntry& w : work_) {
+        if (w.w.kind == WorkKind::Tool || w.w.life.goneMs != 0)
+            continue;
+        const auto call = opened_.find(w.session + "/" + w.id);
+        if (call == opened_.end() || call->second.atMs > now_ - kHourMs)
+            continue;
+        const std::string id   = "task/" + w.id;
+        NodeBook&         book = books_[w.session];
+        if (book.byId.contains(id))
+            continue;
+        NodeEntry& e = addNode(book, w.session, id, w.w.kind == WorkKind::Monitor ? NodeKind::Monitor : NodeKind::Background,
+                               call->second.atMs);
+        e.agent      = w.agent;
+        e.fromLog    = true;
+        e.call       = true;
+        e.told       = true;
+        e.task       = w.id;
+        e.returnedMs = call->second.atMs;
+        e.n.name     = w.w.tool;
+        e.n.object   = words(objectOfTool(call->second.tool, w.w.label.str()));
+    }
+}
+
+// What became of the calls, by all that is known now.
+void SceneKeeper::settle(NodeBook& book, const SessionEntry& s)
+{
+    const bool here  = s.s.life.goneMs == 0;
+    const bool works = here && (s.s.state == State::Working || s.s.state == State::NeedsYou || s.flipMs != 0);
+
+    const auto turnedAfter = [&](const NodeEntry& e) {
+        const auto at = book.turns.find(e.agent);
+        return at != book.turns.end() && at->second >= e.n.atMs;
+    };
+    const auto runs = [&](const NodeEntry& e) {
+        if (turnedAfter(e))
+            return false;
+        if (e.agent.empty())
+            return works;
+        const auto* a = findIn(agents_, [&](const AgentEntry& x) { return x.session == s.id && x.id == e.agent; });
+        return a && a->a.running && a->a.life.goneMs == 0;
+    };
+
+    for (const auto& entry : book.nodes) {
+        NodeEntry& e = *entry;
+        if (e.n.kind == NodeKind::Compaction) {
+            if (e.n.outcome == Outcome::Running && (!here || turnedAfter(e) || now_ - e.n.atMs >= kCompactMs))
+                setOutcome(e, Outcome::Unknown, 0);
+            continue;
+        }
+        if (!e.call)
+            continue;
+
+        if (ended(e.result) && !e.told) {
+            e.told = true;
+            if (seenFor(e.returnedMs) != 0)
+                tell(EventKind::ResultArrives, e.returnedMs, s.id, e.n.key, e.agent);
+        }
+
+        if (e.result == Outcome::Failed) {
+            setOutcome(e, Outcome::Failed, e.returnedMs);
+            continue;
+        }
+        if (saysWork(e.n.kind) && e.returnedMs != 0) {
+            const WorkEntry* w = e.task.empty() ? nullptr : findIn(work_, [&](const WorkEntry& x) {
+                return x.w.kind != WorkKind::Tool && x.session == s.id && x.id == e.task;
+            });
+            if (w && w->w.life.goneMs == 0) {
+                e.worked = true;
+                setOutcome(e, Outcome::Running, 0);
+            } else if (e.worked) {
+                setOutcome(e, Outcome::Done, w && w->endedMs != 0 ? w->endedMs : now_);
+            } else if (here && now_ - e.returnedMs < kTaskMs) {
+                setOutcome(e, Outcome::Running, 0);
+            } else {
+                setOutcome(e, Outcome::Done, e.returnedMs);
+            }
+            continue;
+        }
+        if (e.result == Outcome::Done)
+            setOutcome(e, Outcome::Done, e.returnedMs);
+        else
+            setOutcome(e, e.result != Outcome::Unknown && runs(e) ? Outcome::Running : Outcome::Unknown, 0);
+    }
+}
+
+// Whether the scene has it: for its hour, and a shell for as long as it runs.
+bool SceneKeeper::shown(const NodeEntry& e) const
+{
+    if (e.n.atMs > now_ - kHourMs)
+        return true;
+    if (!e.worked)
+        return false;
+    return e.n.outcome == Outcome::Running || (e.n.endSeenMs != 0 && now_ - e.n.endSeenMs < kExitMs);
+}
+
+void SceneKeeper::dropOldNodes()
+{
+    // An entry outlives its hour out of sight, or the half that comes late, or is
+    // dated a moment later, would be taken for something new.
+    const std::int64_t limit = now_ - kHourMs - 2 * kCompactMs;
+    for (auto book = books_.begin(); book != books_.end();) {
+        NodeBook& b = book->second;
+        if (!b.nodes.empty() && b.nodes.front()->n.atMs <= limit) {
+            std::erase_if(b.nodes, [&](const auto& e) {
+                if (e->n.atMs > limit || shown(*e))
+                    return false;
+                for (const std::string& id : e->ids)
+                    b.byId.erase(id);
+                return true;
+            });
+        }
+        std::erase_if(b.tasks, [&](const auto& t) { return t.second.atMs <= limit; });
+        book = b.nodes.empty() && b.tasks.empty() ? books_.erase(book) : std::next(book);
     }
 }
 
@@ -762,6 +1327,8 @@ void SceneKeeper::dropOld()
         if (over(e.s.life))
             left.insert(e.id);
     }
+    for (const std::string& id : left)
+        books_.erase(id);
     std::erase_if(sessions_, [&](const SessionEntry& e) { return left.contains(e.id); });
     std::erase_if(agents_, [&](const AgentEntry& e) { return left.contains(e.session) || over(e.a.life); });
     std::erase_if(work_, [&](const WorkEntry& e) { return left.contains(e.session) || over(e.w.life); });
@@ -812,6 +1379,19 @@ void SceneKeeper::findNextChange()
         if (e.t.life.goneMs != 0)
             at(e.t.life.goneMs + kExitMs);
     }
+    // Nobody has to wake up for a node whose hour is over: a scene is made every few
+    // seconds anyway. A shell that never came to the board has nothing else that ends it.
+    for (const SessionEntry& s : sessions_) {
+        const auto book = books_.find(s.id);
+        if (book == books_.end() || s.s.life.goneMs != 0)
+            continue;
+        const auto& nodes = book->second.nodes;
+        for (auto n = nodes.rbegin(); n != nodes.rend(); ++n) {
+            const NodeEntry& e = **n;
+            if (saysWork(e.n.kind) && !e.worked && e.returnedMs != 0 && e.n.outcome == Outcome::Running)
+                at(e.returnedMs + kTaskMs);
+        }
+    }
     nextMs_ = next;
 }
 
@@ -823,8 +1403,7 @@ Scene SceneKeeper::build(const Reading& r) const
     out.madeMs        = now_;
     out.quietBeforeMs = quietMs_;
 
-    using Index = std::unordered_map<std::string, int>;
-    Index      sessions, alive, agents;
+    Index      sessions, alive, agents, shells;
     const auto indexIn = [](const Index& index, const std::string& id) {
         const auto at = index.find(id);
         return at == index.end() ? -1 : at->second;
@@ -866,6 +1445,8 @@ Scene SceneKeeper::build(const Reading& r) const
         const int at = indexIn(sessions, e.session);
         if (at < 0)
             continue;
+        if (e.w.kind != WorkKind::Tool && e.w.life.goneMs == 0)
+            shells.emplace(e.session + "/" + e.id, static_cast<int>(out.work.size()));
         out.work.push_back(e.w);
         out.work.back().session = at;
         out.work.back().agent   = agentAt(e.session, e.agent);
@@ -928,7 +1509,70 @@ Scene SceneKeeper::build(const Reading& r) const
     }
     std::stable_sort(out.events.begin(), out.events.end(),
                      [](const Event& a, const Event& b) { return a.atMs < b.atMs; });
+    buildNodes(out, sessions, agents, shells);
     return out;
+}
+
+void SceneKeeper::buildNodes(Scene& out, const Index& sessions, const Index& agents, const Index& shells) const
+{
+    struct Ref {
+        const NodeEntry* e;
+        std::int64_t     atMs;
+        int              session, agent, work;
+    };
+    std::vector<Ref> refs;
+    for (const auto& [id, book] : books_) {
+        const auto at = sessions.find(id);
+        if (at == sessions.end())
+            continue;
+
+        const std::size_t first = refs.size();
+        std::string       lastAgent;
+        int               agent = -1;
+        for (const auto& entry : book.nodes) {
+            const NodeEntry& e = *entry;
+            if (!shown(e))
+                continue;
+            // Calls of one subagent come in rows.
+            if (e.agent != lastAgent) {
+                lastAgent        = e.agent;
+                const auto found = lastAgent.empty() ? agents.end() : agents.find(id + "/" + lastAgent);
+                agent            = found == agents.end() ? -1 : found->second;
+            }
+            int work = -1;
+            if (e.worked && e.n.outcome == Outcome::Running) {
+                if (const auto shell = shells.find(id + "/" + e.task); shell != shells.end())
+                    work = shell->second;
+            }
+            refs.push_back({&e, e.n.atMs, at->second, agent, work});
+        }
+
+        const std::size_t count = refs.size() - first;
+        if (count <= kMostNodes)
+            continue;
+        std::size_t over = count - kMostNodes;
+        const auto  from = refs.begin() + static_cast<std::ptrdiff_t>(first);
+        refs.erase(std::remove_if(from, refs.end(), [&over](const Ref& ref) {
+            if (over == 0 || ref.e->n.outcome == Outcome::Running)
+                return false;
+            --over;
+            return true;
+        }), refs.end());
+        // More at work than there is room for.
+        if (over > 0) {
+            const auto rest = refs.begin() + static_cast<std::ptrdiff_t>(first);
+            refs.erase(rest, rest + static_cast<std::ptrdiff_t>(over));
+        }
+    }
+    std::stable_sort(refs.begin(), refs.end(), [](const Ref& a, const Ref& b) { return a.atMs < b.atMs; });
+
+    out.nodes.reserve(refs.size());
+    for (const Ref& ref : refs) {
+        out.nodes.push_back(ref.e->n);
+        out.nodes.back().session = ref.session;
+        out.nodes.back().agent   = ref.agent;
+        out.nodes.back().work    = ref.work;
+    }
 }
 
 // ---------------------------------------------------------------- fingerprint
@@ -971,6 +1615,23 @@ public:
     void operator()(const Message& m) { all(m.key, m.atMs, m.from, m.to, m.words, m.seenMs, m.past); }
     void operator()(const Conflict& c) { all(c.a, c.b, c.sameFile, c.name); }
     void operator()(const Event& e) { all(e.kind, e.atMs, e.session, e.agent, e.to, e.subject, e.seenMs); }
+    // There are thousands of them, so eight bytes at a time.
+    void operator()(const Node& n)
+    {
+        const auto two = [](int a, int b) {
+            return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(a)) << 32) | static_cast<std::uint32_t>(b);
+        };
+        mix(n.key);
+        mix(two(static_cast<int>(n.kind), static_cast<int>(n.outcome)));
+        mix(two(n.session, n.agent));
+        mix(static_cast<std::uint64_t>(n.work));
+        mix(static_cast<std::uint64_t>(n.atMs));
+        mix(static_cast<std::uint64_t>(n.endMs));
+        mix(static_cast<std::uint64_t>(n.seenMs));
+        mix(static_cast<std::uint64_t>(n.endSeenMs));
+        mix(n.name.str());
+        mix(n.object.str());
+    }
 
     template <class T>
     void operator()(const std::vector<T>& list)
@@ -989,6 +1650,20 @@ public:
     std::uint64_t value() const { return h_; }
 
 private:
+    void mix(std::uint64_t value)
+    {
+        h_ = (h_ ^ value) * 0x9E3779B97F4A7C15ULL;
+        h_ ^= h_ >> 32;
+    }
+    void mix(const std::string& s)
+    {
+        mix(s.size());
+        for (std::size_t i = 0; i < s.size(); i += sizeof(std::uint64_t)) {
+            std::uint64_t part = 0;
+            std::memcpy(&part, s.data() + i, std::min(sizeof part, s.size() - i));
+            mix(part);
+        }
+    }
     void add(const char* bytes, std::size_t count)
     {
         for (std::size_t i = 0; i < count; ++i) {
@@ -1005,7 +1680,7 @@ private:
 std::uint64_t fingerprint(const Scene& s)
 {
     Print print;
-    print.all(s.sessions, s.agents, s.work, s.tasks, s.calls, s.messages, s.conflicts, s.events);
+    print.all(s.sessions, s.agents, s.work, s.tasks, s.calls, s.messages, s.conflicts, s.nodes, s.events);
     return print.value();
 }
 

@@ -3,6 +3,7 @@
 #include "claude_files.h"
 #include "feed/session_feed.h"
 #include "message_finder.h"
+#include "strutil.h"
 #include "transcript_text.h"
 
 #include <algorithm>
@@ -98,10 +99,12 @@ void SessionFeed::deliver(gui::BoardWatch::Update&& u)
 
 void SessionFeed::run()
 {
-    bool ready = false;   // there is a board
+    bool ready  = false;   // there is a board
+    bool failed = false;
     for (;;) {
         std::optional<gui::BoardWatch::Update> mail;
         bool                                   watched = true;
+        std::int64_t                           sceneAt = 0;   // when one is due by itself
         {
             std::unique_lock lock(mutex_);
             const auto       called = [&] {
@@ -112,6 +115,9 @@ void SessionFeed::run()
             std::int64_t       next = keeper_.nextChange();
             if (scan_.waiting(now - SceneKeeper::kToolMs))
                 next = next == 0 ? now + kResultPollMs : std::min(next, now + kResultPollMs);
+            sceneAt = next;
+            if (recordsAtMs_ != 0)
+                next = next == 0 ? recordsAtMs_ : std::min(next, recordsAtMs_);
 
             if (!ready || next == 0)
                 wake_.wait(lock, called);
@@ -127,16 +133,29 @@ void SessionFeed::run()
         // A file that is odd in a new way must not end the wallpaper. The next
         // round reads it again.
         try {
+            const std::int64_t woke = unixNowMs();
+            const bool         turns = shown_ && *shown_ != watched;
+            bool due = std::exchange(failed, false) || mail || turns || (sceneAt != 0 && woke >= sceneAt);
             if (mail) {
                 take(std::move(*mail));
                 ready = true;
             }
             if (ready) {
-                const std::int64_t now = unixNowMs();
-                readTranscripts(now);
-                publish(now, watched);
+                // The transcripts of an hour take a while to read. The first scene
+                // does not wait for them.
+                const bool look = recordsAtMs_ != 0 && woke >= recordsAtMs_;
+                if (!shown_)
+                    recordsAtMs_ = woke;
+                else if (look || turns || (due && watched))
+                    due = readRecords(woke, watched) || due;
+                if (due) {
+                    const std::int64_t now = unixNowMs();
+                    readTranscripts(now);
+                    publish(now, watched);
+                }
             }
         } catch (const std::exception&) {
+            failed = true;
             std::unique_lock lock(mutex_);
             wake_.wait_for(lock, std::chrono::seconds(1), [this] { return stop_; });
         }
@@ -154,6 +173,10 @@ void SessionFeed::take(gui::BoardWatch::Update&& u)
         logUpToMs_ = std::max(logUpToMs_, u.events.back().tsMs);
 
     for (auto e = from; e != u.events.end(); ++e) {
+        if (!e->agentId.empty()) {
+            std::int64_t& last = agentsAt_[{e->sessionId, e->agentId}];
+            last               = std::max(last, e->tsMs);
+        }
         if (e->event != "PreToolUse" || e->toolUseId.empty())
             continue;
         const bool isMessage = e->tool == "SendMessage" && e->tsMs >= startMs_;
@@ -171,6 +194,76 @@ void SessionFeed::take(gui::BoardWatch::Update&& u)
     reading_.board     = std::move(u.board);
     reading_.conflicts = gui::findConflicts(reading_.board, u.nowMs);
     registry_          = std::move(u.registry);
+    findSources(u.nowMs);
+}
+
+// The transcripts of the sessions on the board, and those of their subagents that did
+// anything within the hour.
+void SessionFeed::findSources(std::int64_t nowMs)
+{
+    const std::int64_t hour = nowMs - RecordReader::kHourMs;
+    std::erase_if(agentsAt_, [hour](const auto& a) { return a.second <= hour; });
+
+    sources_.clear();
+    const fs::path home = gui::cf::claudeHome();
+    if (home.empty())
+        return;
+    std::set<std::string> known;
+    for (const gui::AgentCard& card : reading_.board) {
+        if (card.column == gui::AgentColumn::Done || card.sessionId.empty() || card.cwd.empty()
+            || !known.insert(card.sessionId).second)
+            continue;
+        const std::string& id = card.sessionId;
+        sources_.push_back({gui::senderTranscript(home, card.cwd, id, {}), id, {}});
+
+        std::set<std::string> agents;
+        for (const gui::SubAgent& a : card.agents) {
+            const auto logged = agentsAt_.find({id, a.id});
+            if (a.id.empty() || !agents.insert(a.id).second
+                || (a.state != gui::AgentState::Running && a.lastActivityMs <= hour && logged == agentsAt_.end()))
+                continue;
+            fs::path file = gui::senderTranscript(home, card.cwd, id, a.id);
+            // Those of a workflow have a folder for each run.
+            if (!a.workflowRun.empty())
+                file = file.parent_path() / "workflows" / widen(a.workflowRun) / file.filename();
+            sources_.push_back({std::move(file), id, a.id});
+        }
+        for (auto a = agentsAt_.lower_bound({id, {}}); a != agentsAt_.end() && a->first.first == id; ++a) {
+            if (agents.insert(a->first.second).second)
+                sources_.push_back({gui::senderTranscript(home, card.cwd, id, a->first.second), id, a->first.second});
+        }
+    }
+}
+
+// True when there is something new in them.
+bool SessionFeed::readRecords(std::int64_t nowMs, bool watched)
+{
+    const bool changed = records_.poll(sources_, nowMs);
+    reading_.records.clear();
+    for (const RecordReader::Source& s : sources_) {
+        if (const std::vector<Record>* list = records_.of(s.session, s.agent))
+            reading_.records.push_back({s.session, s.agent, list});
+    }
+
+    const bool works = std::any_of(reading_.board.begin(), reading_.board.end(), [](const gui::AgentCard& c) {
+        return c.column == gui::AgentColumn::Working
+            || (c.column != gui::AgentColumn::Done
+                && std::any_of(c.agents.begin(), c.agents.end(),
+                               [](const gui::SubAgent& a) { return a.state == gui::AgentState::Running; }));
+    });
+    if (works)
+        workedMs_ = nowMs;
+
+    // Otherwise the board is read again every few seconds, and that is soon enough.
+    if (records_.more())
+        recordsAtMs_ = nowMs + kMoreMs;
+    else if (!watched)
+        recordsAtMs_ = nowMs + kUnwatchedMs;
+    else if (nowMs - workedMs_ < kAfterWorkMs)
+        recordsAtMs_ = nowMs + kRecordPollMs;
+    else
+        recordsAtMs_ = 0;
+    return changed;
 }
 
 void SessionFeed::readTranscripts(std::int64_t nowMs)
