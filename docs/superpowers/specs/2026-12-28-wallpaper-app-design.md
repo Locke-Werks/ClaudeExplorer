@@ -6,11 +6,11 @@ Status: name and looks are settled by the user. The rest is for approval.
 
 A live wallpaper that shows what every Claude Code session on this machine is doing, as a dense science fiction picture: an AI brain at work. It is there to be looked at. Claude Explorer stays the tool to read and click in.
 
-Wetware is its own app in this repository, with its own name, icon, settings and installer. It shares the code that reads sessions and draws with its own GPU renderer. It ships with eight looks.
+Wetware is its own app in this repository, with its own name, icon, settings and installer. It shares the code that reads sessions and draws with its own GPU renderer. It ships with nine looks: the first release had eight, and Classic, the canvas of Claude Explorer, came later.
 
 ## Goals
 
-- Eight looks that differ in structure, motion and material, not only in color.
+- Nine looks that differ in structure, motion and material, not only in color.
 - Everything that looks like information is information: each text, number, node, link, pulse and streak comes from a real session.
 - Terminal boxes, task lists, tool calls, labels and rings stay. Messages between sessions are streaks of light.
 - It runs all day beside games, a video encoder and local models on one RTX 4090 without anyone noticing its cost.
@@ -112,7 +112,7 @@ cx_sessions   (exists)  registry, hook log, transcripts, tasks, messages -> boar
          feed      one thread: watches files, builds the board, publishes snapshots
          scene     what is on screen, with stable identity and transitions
          layout    the collision rule, on the feed thread
-         looks/    eight modules
+         looks/    nine modules
          render    device, atlas, instance buffer, bloom, tone mapping
          host      windows per monitor, attach, swap chains, pausing
          shell     tray icon, settings, single instance, start with Windows

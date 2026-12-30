@@ -629,6 +629,12 @@ private:
         const float n = dashed ? std::max(6.f, std::round(kTau * r / (4.4f * w))) : 0;
         g_.arc(p, kX, kY, r, w / 2, 0, kTau, c, n, 2.4f / 4.4f);
     }
+    // Of a disc and its name. Those of a session at rest are dark gray already and would
+    // be gone with a fifth of their light, so they lose less than the rest.
+    float levelOf(std::size_t session) const
+    {
+        return std::max(f_.level(static_cast<int>(session)), std::sqrt(f_.quiet));
+    }
     void dashes(V3 a, V3 b, float w, Col c, float period, float phase)
     {
         g_.line(a, b, w, w, c, 1, 1, len(b - a) / period);
@@ -720,6 +726,7 @@ void Picture::link(const Item& i)
     const float L = len(d);
     if (i.from.r <= 0 || i.from.r + i.node.r + 2 >= L)
         return;
+    const AtLevel level(g_, i.d.level);
     const V3    u = d * (1 / L);
     const float w = (i.major ? 1.6f : 1.1f) * kS;
     g_.line(i.from.p + u * i.from.r, i.node.p - u * i.node.r, w, w,
@@ -762,6 +769,7 @@ void Picture::calls()
                                       : i.d.kind == PanelKind::Terminal))
                 to = &i;
         }
+        const AtLevel level(g_, callLevel(f_, e.session, e.age));
         if (to)
             pulse(*to, e.age / kRun, e.room, result || ends);
     }
@@ -773,6 +781,7 @@ void Picture::node(const Item& i)
     const float r = i.node.r, ink = i.d.presence;
     if (r < .5f || ink <= .01f)
         return;
+    const AtLevel level(g_, i.d.level);
     const auto  k   = static_cast<std::size_t>(i.d.index);
     const float pop = r / i.d.place->v[3];
 
@@ -842,6 +851,7 @@ void Picture::panels()
     for (const Item& i : items_) {
         const Place& p     = *i.d.place;
         const float  there = i.d.presence;
+        const AtLevel level(g_, i.d.level);
         const bool   tasks = i.d.kind == PanelKind::Tasks, line = p.rows == 0;
         // It opens as the core opens its frame.
         const float hw = p.w / 2 * out3(there * 2.6f), hh = p.h / 2 * sat(there * 1.25f);
@@ -892,6 +902,7 @@ void Picture::segments(std::size_t s, V3 p, float r, float ink)
         if (span <= 0)
             continue;
         const Agent& a    = *slots[i].a;
+        const AtLevel level(g_, agentLevel(f_, static_cast<int>(slots[i].a - f_.scene.agents.data())));
         const bool   live = a.running && a.life.goneMs == 0;
         g_.arc(p,kX, kY, r, kS / 2, a0, a0 + span, (live ? c_.fg3 : c_.fg4) * ink);
         if (live) {
@@ -914,6 +925,7 @@ void Picture::session(std::size_t i)
     const float    r = sessions_[i].r;
     if (!f_.layout.session(s.key))
         return;
+    const AtLevel level(g_, levelOf(i));
 
     // The outline of one that ended, as long as the scene still has it.
     if (s.life.goneMs) {
@@ -993,6 +1005,7 @@ void Picture::name(std::size_t i)
     const float    ink = presence(s.life, f_.now);
     if (!at || ink <= .01f)
         return;
+    const AtLevel level(g_, levelOf(i));
     const float most = 2 * (at->hw - kFloat) - 8;
     const V3    p    = sessions_[i].p;
 
@@ -1068,6 +1081,7 @@ void Picture::together()
             const float    ink = std::min(presence(sa.life, f_.now), presence(sb.life, f_.now));
             if (!pa || !pb || ink <= .01f)
                 continue;
+            const AtLevel level(g_, std::max(f_.level(x.a), f_.level(x.b)));
             const V3    a = sessions_[ia].p, d = sessions_[ib].p - a;
             const float L = len(d), trim = kSessionR + 9 * kS;
             if (2 * trim + 12 * kS >= L)
@@ -1140,6 +1154,7 @@ void Picture::paths()
         float            ink  = .22f * warm;
         if (q.flies)
             ink = std::max(ink, t.landed < 0 ? sat(static_cast<float>(q.age) / 180) : 1 - sat(t.landed / .45f));
+        const AtLevel level(g_, flightLevel(f_, q));
         if (ink * there > .01f)
             stroke(g_, *c, 32, kS, kS, c_.path * (ink * there), 1, 1);
     }
@@ -1147,6 +1162,7 @@ void Picture::paths()
 
 void Picture::messages()
 {
+    const AtLevel level(g_, 1);
     for (const Flight& q : flightsOf(f_)) {
         const std::optional<Curve> c = q.flies ? flightPath(q) : std::nullopt;
         if (!c)
@@ -1182,6 +1198,7 @@ void Picture::messages()
 // is refused, it falls apart there.
 void Picture::pending()
 {
+    const AtLevel level(g_, 1);
     for (const Beat& e : all_) {
         if (e.kind != EventKind::MessageCharges || e.session < 0)
             continue;
