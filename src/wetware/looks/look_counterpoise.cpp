@@ -37,6 +37,7 @@ constexpr std::int64_t kMinMs = 60'000;
 constexpr float kFullW = 2940, kFullH = 1848;
 constexpr float kDist  = 2700;
 constexpr float kMid   = 210;   // the middle of the plate
+constexpr float kHalf  = 136;   // half of its height
 constexpr float kTextW = 372, kTextH = 226;
 constexpr float kReach = 520;   // the end of the lowest disc on its thread
 constexpr float kPitch = 528;   // from plate to plate, with the wire outline of one that waits
@@ -174,12 +175,32 @@ Plan planFor(int n, float W, float H, float top)
     return p;
 }
 
+// How much higher the plate in this slot gets while its session waits for an answer, so that
+// the question has room where words cannot be small enough for the plate. It grows downward,
+// as far as the wall or the arms of the next row allow. `least` is the smallest size of words.
+float tallOf(const Plan& p, int i, float least)
+{
+    const float k    = p.size;
+    const Slot& s    = p.slots[static_cast<std::size_t>(i)];
+    const float want = std::max(27 * k, least * 1.12f) * 1.08f + std::max(18 * k, least) * 1.26f +
+                       5 * std::max(20 * k, least) * 1.15f;
+    float       room = p.H / 2 - 60 - s.y - kReach * k;
+    for (const Slot& o : p.slots)
+        if (o.row == s.row + 1)
+            room = std::min(room, o.y - s.y - kReach * k - (kYoke + 20) * k);
+    return 1 + std::clamp((want / (kTextH * .92f * k) - 1), 0.f, std::max(room, 0.f) / (2 * kHalf * k));
+}
+
 float streamEnd(const Layout& l) { return (-l.H / 2 + LayoutTask::kStreamH * l.ui) / l.scale; }
 
 constexpr PanelSize kSize{372, 200, 200, 200, 15.4f, 18.6f, 60, 6, 6, 0, 0, 0};
 
-// What is in a Place of a session: `rows` is its slot, v[0] its size, and v[6] and v[7] the
-// number of slots and its square, from which glideOf() finds out what is blended.
+// A line of a terminal has 14 pixels, also where the mobile turns away.
+float leastSize(float ui, float scale) { return 14 * 1.075f * ui / scale; }
+
+// What is in a Place of a session: `rows` is its slot, v[0] its size, v[1] its tallOf(), and
+// v[6] and v[7] the number of slots and its square, from which glideOf() finds out what is
+// blended.
 bool layout(LayoutTask& task, Layout& out)
 {
     out.scale = std::min(task.W / kFullW, task.H / kFullH);
@@ -207,6 +228,7 @@ bool layout(LayoutTask& task, Layout& out)
             q.hw   = q.w / 2;
             q.hh   = q.h / 2;
             q.v[0] = p.size;
+            q.v[1] = tallOf(p, i, leastSize(task.ui, out.scale));
             q.v[6] = static_cast<float>(n);
             q.v[7] = static_cast<float>(n * n);
             out.sessions.push_back(q);
@@ -652,6 +674,8 @@ struct Leaf {
     float       open = 0;    // how much of it is only wire
     float       still = 0;   // how idle
     float       since = 0;   // seconds in its state
+    float       tall = 1;    // how much higher it is than others
+    float       grown() const { return 2 * kHalf * (tall - 1); }   // in sizes
 };
 
 // How much a session is in a state, through its last change.
@@ -671,8 +695,7 @@ public:
         const Layout& l = f.layout;
         const int     n = l.extra.empty() ? 0 : static_cast<int>(l.extra[0]);
         plan_           = planFor(n, f.W, f.H, streamEnd(l));
-        // A line of a terminal has 14 pixels, also where the mobile turns away.
-        least_ = 14 * 1.075f * l.ui / l.scale;
+        least_ = leastSize(l.ui, l.scale);
         fine_  = .8f / l.scale;
     }
 
@@ -752,6 +775,7 @@ private:
             q.red     = inState(s, State::NeedsYou, q.since, 1.2f);
             q.open    = inState(s, State::Awaiting, q.since, .8f);
             q.still   = inState(s, State::Idle, q.since, 1.6f);
+            q.tall    = 1 + (p->v[1] - 1) * q.red;
             sway(q, *p);
             leaves_.push_back(q);
         }
@@ -883,7 +907,7 @@ private:
         const Dress        d     = dress_[static_cast<std::size_t>(q.session)];
         const auto         shape = static_cast<std::size_t>(d.shape);
         const Outline&     sh    = kShapes[shape];
-        const float        k     = q.size, b = sh.b * k;
+        const float        k     = q.size, b = sh.b * k * q.tall;
         const AtLevel      level(g_, f_.level(q.session));
         const std::uint64_t id   = shape + 1;
 
@@ -907,7 +931,7 @@ private:
         }
 
         const Axes a   = Axes{}.turned(kX, q.nod - .02f).turned(kY, q.yaw).turned(kZ, q.roll);
-        const V3   mid = q.at + V3{0, 74 * k, 0} + a.y * (136 * k);
+        const V3   mid = q.at + V3{0, 74 * k, 0} + a.y * (kHalf * k * q.tall);
         for (const float side : {-1.f, 1.f})
             hang(s_, yoke, a.at(mid, side * 62 * k, -b * .93f, 4 * k), std::max(1.3f * k, fine_));
 
@@ -924,10 +948,10 @@ private:
         m.p[2] = h01(s.key + 9) * 40 + 1;
         m.p[3] = mid.y;
         const float in = k * lerp(1, .97f, q.open);
-        s_.mesh(s_.keep(200 + id, 1, [&](Form& f) { makePlate(f, sh); }), mid, a, {in, in, in}, m);
+        s_.mesh(s_.keep(200 + id, 1, [&](Form& f) { makePlate(f, sh); }), mid, a, {in, in * q.tall, in}, m);
         if (q.open > .02f) {
             const float out = k * lerp(.86f, 1, q.open);
-            s_.mesh(s_.keep(300 + id, 1, [&](Form& f) { makeFrame(f, sh); }), mid, a, {out, out, out}, kWire);
+            s_.mesh(s_.keep(300 + id, 1, [&](Form& f) { makeFrame(f, sh); }), mid, a, {out, out * q.tall, out}, kWire);
         }
 
         const V3   low = a.at(mid, 0, b * lerp(.90f, 1.13f, q.open) + 40 * k, 0);
@@ -1075,8 +1099,8 @@ private:
 
         const Metrics& m    = g_.metrics();
         const Field&   area = fieldAt(dress_[static_cast<std::size_t>(q.session)].shape);
-        const float    w    = area.w * lerp(1, .95f, q.open) * k, h = area.h * k;
-        mid                 = a.at(mid, area.x * k, area.y * k, 0);
+        const float    w    = area.w * lerp(1, .95f, q.open) * k, h = area.h * k * q.tall;
+        mid                 = a.at(mid, area.x * k, area.y * k * q.tall, 0);
         const float    name = std::max(27 * k, least_ * 1.12f), state = std::max(18 * k, least_), ask = std::max(20 * k, least_);
         const float    side = std::max(16.5f * k, least_), mono = std::max(15.4f * k, least_);
         const float    nameL = name * 1.08f, stateL = state * 1.26f, askL = ask * 1.15f, sideL = side * 1.21f, monoL = mono * 1.21f;
@@ -1096,7 +1120,6 @@ private:
         const auto have   = static_cast<int>(rows.size());
         const auto names  = wrap(m, Font::GillBold, name, s.name, w, 2);
         const bool asks   = s.state == State::NeedsYou && !s.attention.empty();
-        const auto wants  = asks ? wrap(m, Font::GillBold, ask, s.attention, w, 2) : std::vector<Text>{};
 
         // What finds room, the most important first.
         float      left = h - nameL;
@@ -1107,14 +1130,17 @@ private:
             return true;
         };
         const bool hasState = take(true, stateL);
-        int        nAsk     = take(asks, askL) ? 1 : 0;
+        // The question whole if it can be: what the terminal says gives way to it.
+        std::vector<Text> wants;
+        if (asks && left >= askL)
+            wants = wrap(m, Font::GillBold, ask, s.attention, w, std::min(static_cast<int>(left / askL), 6));
+        left -= askL * static_cast<float>(wants.size());
         const bool hasFile  = take(!shared.what.empty() && shared.file, sideL);
         int        nRows    = 0;
         while (nRows < std::min(have, 2) && take(true, monoL))
             ++nRows;
         const bool hasTypes = take(!types.empty(), sideL);
         const bool two      = take(names.size() > 1, nameL);
-        nAsk += take(wants.size() > 1 && nAsk > 0, askL) ? 1 : 0;
         while (nRows < std::min(have, 3) && take(true, monoL))
             ++nRows;
         const bool hasRepo  = take(!shared.what.empty() && !shared.file, sideL);
@@ -1135,10 +1161,13 @@ private:
             y += nameL;
         }
         if (hasState) {
-            float used = 0;
-            if (s.context >= 0) {
-                const Text p = percentText(s.context);
-                used         = g_.width(Font::GillBold, state, p) + 12 * k;
+            // That it waits matters more than its share, which the ball on the arm shows too.
+            const Text  p     = s.context >= 0 ? percentText(s.context) : Text();
+            const float full  = p.empty() ? 0 : g_.width(Font::GillBold, state, p) + 12 * k;
+            const bool  tight = s.state == State::NeedsYou &&
+                                g_.width(Font::GillBold, state, stateLine(s, f_.now, false)) > w - full;
+            const float used  = tight ? 0 : full;
+            if (used > 0) {
                 const Col warn = light > .5f ? ink(1.7f, .95f, .16f, cover) * raise : ink(.14f, .024f, .0f, cover);
                 g_.text(Font::GillBold, state, at(w - used + 12 * k, y + stateL - state * .24f), a.x, a.y,
                         s.context > .8f ? warn : ik(.88f, .02f), p);
@@ -1149,11 +1178,12 @@ private:
                 line = stateLine(s, f_.now, false);
             if (g_.width(f, state, line) > w - used && s.state == State::Awaiting)
                 line = s.awaits.empty() ? stateWord(s) : s.awaits;
+            if (g_.width(f, state, line) > w - used && s.state == State::NeedsYou)
+                line = stateWord(s);
             put(f, state, stateL, ik(.88f, .02f), line, 0, w - used);
             y += stateL;
         }
-        for (int i = 0; i < nAsk; ++i) {
-            const Text t = nAsk == 2 ? wants[static_cast<std::size_t>(i)] : s.attention;
+        for (const Text& t : wants) {
             put(Font::GillBold, ask, askL, ik(1, .004f), t);
             y += askL;
         }
@@ -1243,7 +1273,9 @@ private:
         std::vector<Block> blocks;
         for (const Leaf& q : leaves_) {
             const Place& p = *f_.layout.session(session(q.session).key);
-            blocks.push_back({p.x, p.y + kMid * p.v[0], (kTextW / 2 + 14) * p.v[0] + 8, (kTextH / 2 + 8) * p.v[0] + 8});
+            const float  more = q.grown() / 2;
+            blocks.push_back({p.x, p.y + (kMid + more) * p.v[0], (kTextW / 2 + 14) * p.v[0] + 8,
+                              (kTextH / 2 + 8 + more) * p.v[0] + 8});
         }
         for (std::size_t i = 0; i < all.size(); ++i)
             slip(all, i, blocks);
@@ -1301,7 +1333,7 @@ private:
         const auto spot = [&](const Leaf& q) {
             const Place& p = *f_.layout.session(session(q.session).key);
             const float  x = std::clamp(p.x, -f_.W / 2 + w / 2 + 130, f_.W / 2 - w / 2 - 96);
-            const float  y = std::min(p.y + (kLane + 26 * q.open) * p.v[0], f_.H / 2 - h - 40);
+            const float  y = std::min(p.y + (kLane + 26 * q.open + q.grown()) * p.v[0], f_.H / 2 - h - 40);
             return V3{x, y + h / 2, 0};
         };
         const V3    a = spot(*qa), b = spot(*qb);
@@ -1339,7 +1371,7 @@ private:
         const float held = landed >= 0 ? 1 : 1 - sat(v.time.launch / .15f);
         if (held > .05f) {
             const Leaf& o = landed >= 0 ? *qb : *qa;
-            hang(s_, o.at + V3{0, (404 + 26 * o.open) * o.size, -8}, q.at(p, 0, -h / 2 + 5, 1), std::max(1.4f, fine_) * held);
+            hang(s_, o.at + V3{0, (404 + 26 * o.open + o.grown()) * o.size, -8}, q.at(p, 0, -h / 2 + 5, 1), std::max(1.4f, fine_) * held);
         }
         const float read = smooth(.86f, 1, wide);
         if (read > .01f) {
