@@ -119,7 +119,8 @@ struct Plan {
     float hang = 893, gap = 0, w = 0, h = 0, between = 0, k = 1;
 };
 
-constexpr float kApart = 40;   // between two labels in a row
+constexpr float kApart = 40;    // between two labels in a row
+constexpr float kLeast = 142;   // height of a label for a name, a state, two lines of a question and one more
 
 // How many rows of labels, how long the hour above them and how large the text. The words
 // have to be readable first, then a label wants its rows, then the hour its length.
@@ -129,7 +130,7 @@ Plan planFor(int n, const Field& f, float least)
     float       top  = -1;
     const float room = f.right - f.left, deep = f.bottom - f.beam;
     for (int r = 1; r <= std::clamp(n, 1, 6); ++r)
-        for (const float hang : {893.f, 850.f, 800.f, 740.f, 680.f, 620.f, 560.f, 500.f}) {
+        for (const float hang : {893.f, 850.f, 800.f, 740.f, 680.f, 620.f, 560.f, 500.f, 450.f, 400.f}) {
             Plan p;
             p.tiers   = r;
             p.hang    = hang;
@@ -141,7 +142,8 @@ Plan planFor(int n, const Field& f, float least)
                 continue;
             p.k = std::max(std::min({p.w / 410, p.h / 240, 1.5f}), least);
             const float q = std::pow(std::min(p.w / (410 * p.k), 1.f), 1.45f) * std::min(p.h / (240 * p.k), 1.f) *
-                            std::pow(p.k, .7f) * std::pow(hang / 893, .7f);
+                            std::pow(p.k, .7f) * std::pow(hang / 893, .7f) *
+                            std::pow(std::min(p.h / (kLeast * p.k), 1.f), 3.f);
             if (q > top) {
                 top  = q;
                 best = p;
@@ -697,18 +699,19 @@ void drawCord(Frame& f, Solids& s, const std::vector<Beat>& all, const Cord& k, 
 
 struct Label1 {
     std::vector<Text> name, ask;
-    float             nameSize = 27;
-    std::vector<Row>  rows;                   // the last ones that say something
+    float             nameSize = 27, askSize = 21, askLine = 26, pad = 14;
+    std::vector<Row> rows;                   // the last ones that say something
     Text              file, other, others;    // changed by another session too, and how many more
     bool              hard  = false;          // the same file, not only the same repository
     bool              apart = false;          // the file has a line of its own
+    bool              joint = false;          // the file stands before the subagents, on their line
     std::vector<Text> agents;
     Text              more;
     const TaskList*   tasks = nullptr;
     float             h     = 0;
 };
 
-constexpr float kNameLine = 30, kStateLine = 25, kAskLine = 26, kFileLine = 21, kAgentLine = 22, kRowLine = 19.5f;
+constexpr float kNameLine = 30, kStateLine = 25, kFileLine = 21, kAgentLine = 22, kRowLine = 19.5f;
 constexpr float kBetween = 13;   // from the name of one agent to the next
 
 // What the tasks take of their line, before the scale of the text: the stitches go first.
@@ -728,14 +731,22 @@ bool fileBeside(const Frame& f, const Label1& l, float in, float k)
     return in * .4f + also + othersWidth(f, l, k) + 80 * k < in;
 }
 
+// What the file takes before the subagents when both are on one line.
+float jointWidth(const Frame& f, const Label1& l, float in, float k)
+{
+    return std::min(f.g.width(Font::Palatino, 16.5f * k, l.file), in * .45f) + othersWidth(f, l, k) + kBetween * k;
+}
+
 Label1 labelFor(const Frame& f, int index, const Place& p)
 {
     const Session& s = f.scene.sessions[static_cast<std::size_t>(index)];
     const Metrics& m = f.g.metrics();
     const float    k = p.v[TextK], in = p.w - 36 * k;
     Label1         l;
-    float          room = p.h / k - (14 + 14 + kStateLine);
-    const auto     take = [&](float h) {
+    if (p.h / k < 170)
+        l.pad = 10, l.askSize = 18.5f, l.askLine = 22;
+    float          room = p.h / k - (2 * l.pad + kStateLine);
+    const auto    take = [&](float h) {
         if (room < h)
             return false;
         room -= h;
@@ -753,10 +764,6 @@ Label1 labelFor(const Frame& f, int index, const Place& p)
         l.name     = {s.name};
         l.nameSize = std::clamp(fits * .995f, 20.f, 27.f);
     }
-    if (s.state == State::NeedsYou && room >= kAskLine) {
-        l.ask = wrap(m, Font::Palatino, 21 * k, s.attention, in, std::min(static_cast<int>(room / kAskLine), 3));
-        take(kAskLine * static_cast<float>(l.ask.size()));
-    }
 
     // Who works for it, and its list of tasks at the end of the line.
     l.tasks = tasksOf(f.scene, index);
@@ -768,23 +775,6 @@ Label1 labelFor(const Frame& f, int index, const Place& p)
         const Agent& a = f.scene.agents[static_cast<std::size_t>(j)];
         if (a.life.goneMs == 0 && a.running)
             run.push_back(&a);
-    }
-    if ((l.tasks || !run.empty()) && take(kAgentLine)) {
-        const float most = in - (l.tasks ? taskWidth(p) * k : 0) - 34 * k;
-        float       used = 0;
-        for (const Agent* a : run) {
-            const float wide = f.g.width(Font::Palatino, 16.5f * k, a->type);
-            if ((l.agents.empty() && most > 60 * k) || used + wide <= most) {
-                l.agents.push_back(a->type);
-                used += wide + kBetween * k;
-            } else {
-                ++hidden;
-            }
-        }
-        if (hidden)
-            l.more = moreText(hidden);
-    } else {
-        l.tasks = nullptr;
     }
 
     // One it shares files with by name, rather one with the same file, and how many more.
@@ -799,13 +789,55 @@ Label1 labelFor(const Frame& f, int index, const Place& p)
         if (!named || (c.sameFile && !named->sameFile))
             named = &c;
     }
-    if (named && take(kFileLine)) {
+    if (named) {
         l.file  = named->name;
         l.other = f.scene.sessions[static_cast<std::size_t>(named->a == index ? named->b : named->a)].name;
         l.hard  = named->sameFile;
         if (with.size() > 1)
             l.others = moreText(static_cast<int>(with.size()) - 1);
-        l.apart = !fileBeside(f, l, in, k) && take(kFileLine);
+    }
+
+    // What it asks goes before all but one line for the rest.
+    const bool work = l.tasks || !run.empty();
+    if (s.state == State::NeedsYou && room >= l.askLine) {
+        const float free = room - (work || named ? kAgentLine : 0);
+        const int   most = std::clamp(static_cast<int>(free / l.askLine), 1, 3);
+        // Rather smaller than cut.
+        const auto cut = [&] {
+            return wrap(m, Font::Palatino, l.askSize * k, s.attention, in, most + 1).size() >
+                   static_cast<std::size_t>(most);
+        };
+        while (l.askSize > 16.5f && cut())
+            l.askSize -= .5f;
+        l.ask = wrap(m, Font::Palatino, l.askSize * k, s.attention, in, most);
+        take(l.askLine * static_cast<float>(l.ask.size()));
+    }
+
+    l.joint = named && work && room < kAgentLine + kFileLine;
+    if (work && take(kAgentLine)) {
+        const float most = in - (l.tasks ? taskWidth(p) * k : 0) - 34 * k - (l.joint ? jointWidth(f, l, in, k) : 0);
+        float       used = 0;
+        for (const Agent* a : run) {
+            const float wide = f.g.width(Font::Palatino, 16.5f * k, a->type);
+            if ((l.agents.empty() && most > 60 * k) || used + wide <= most) {
+                l.agents.push_back(a->type);
+                used += wide + kBetween * k;
+            } else {
+                ++hidden;
+            }
+        }
+        if (hidden)
+            l.more = moreText(hidden);
+    } else {
+        l.tasks = nullptr;
+        l.joint = false;
+    }
+    if (named && !l.joint) {
+        if (take(kFileLine))
+            // Two lines only when the terminal still gets one.
+            l.apart = !fileBeside(f, l, in, k) && (s.rows.empty() || room >= kFileLine + kRowLine) && take(kFileLine);
+        else
+            l.file = {};
     }
 
     for (auto r = s.rows.rbegin(); r != s.rows.rend() && take(kRowLine); ++r) {
@@ -856,7 +888,7 @@ void drawLabel(Frame& f, Solids& s, int index, const Place& p, const Tag& t, con
     const V3      ux = t.a.x * t.in, uy = t.a.y * t.in;
     const auto    at = [&](float x, float y) { return t.a.at(t.o, (x - w / 2) * t.in, y * t.in, -4.2f); };
     const float   x0 = 18 * k, in = w - 36 * k;
-    float         y  = 14 * k;
+    float         y  = l.pad * k;
 
     g.busy = q.state == State::Working && !q.life.goneMs;
     for (const Text& n : l.name) {
@@ -879,8 +911,8 @@ void drawLabel(Frame& f, Solids& s, int index, const Place& p, const Tag& t, con
         g.text(Font::Palatino, 18 * k, at(x0, y - 8 * k), ux, uy, red ? pen.alarm : pen.soft,
                fits ? full : stateLine(q, f.now, false), in - share);
         for (const Text& n : l.ask) {
-            y += kAskLine * k;
-            g.text(Font::Palatino, 21 * k, at(x0, y - 8 * k), ux, uy, pen.alarm, n, in);
+            y += l.askLine * k;
+            g.text(Font::Palatino, l.askSize * k, at(x0, y - 8 * k), ux, uy, pen.alarm, n, in);
         }
     }
 
@@ -894,7 +926,7 @@ void drawLabel(Frame& f, Solids& s, int index, const Place& p, const Tag& t, con
             const float pitch = std::min(8 * k, 84 * k / static_cast<float>(items.size()));
             const bool  stitch = stitches(p) && pitch >= 4 * k;
             const float number = g.width(Font::Palatino, 16.5f * k, done);
-            if (l.agents.empty() && l.more.empty())
+            if (l.agents.empty() && l.more.empty() && !l.joint)
                 right = x0 + number + (stitch ? 6 * k + pitch * static_cast<float>(items.size()) : 0);
             right -= number;
             g.text(Font::Palatino, 16.5f * k, at(right, y - 8 * k), ux, uy, pen.soft, done);
@@ -911,6 +943,13 @@ void drawLabel(Frame& f, Solids& s, int index, const Place& p, const Tag& t, con
         }
         const float more = l.more.empty() ? 0 : g.width(Font::Palatino, 16.5f * k, l.more) + 8 * k;
         float       x    = x0;
+        if (l.joint) {
+            const Col   c    = l.hard ? amber : pen.soft;
+            const float wide = g.text(Font::Palatino, 16.5f * k, at(x, y - 8 * k), ux, uy, c, l.file, in * .45f);
+            if (!l.others.empty())
+                g.text(Font::Palatino, 16.5f * k, at(x + wide + 7 * k, y - 8 * k), ux, uy, c, l.others);
+            x += jointWidth(f, l, in, k);
+        }
         for (const Text& a : l.agents)
             x += kBetween * k +
                  g.text(Font::Palatino, 16.5f * k, at(x, y - 8 * k), ux, uy, pen.blue, a, right - x - more);
@@ -918,22 +957,24 @@ void drawLabel(Frame& f, Solids& s, int index, const Place& p, const Tag& t, con
             g.text(Font::Palatino, 16.5f * k, at(x, y - 8 * k), ux, uy, pen.blue, l.more);
     }
 
-    if (!l.file.empty()) {
+    if (!l.file.empty() && !l.joint) {
         y += kFileLine * k;
         const Col  c    = l.hard ? amber : pen.soft;
         const auto word = [&](float x, Col tone, const Text& t, float most) {
             return x + g.text(Font::Palatino, 16.5f * k, at(x, y - 8 * k), ux, uy, tone, t, most);
         };
-        // On a narrow label the thread shows which file is meant when it has no line.
-        float x = x0;
-        if (fileBeside(f, l, in, k)) {
-            x = word(x, c, l.file, in * .4f) + 7 * k;
-        } else if (l.apart) {
+        // With one narrow line there is only room for the two names.
+        const bool beside = fileBeside(f, l, in, k);
+        float      x      = x0;
+        if (l.apart) {
             word(x, c, l.file, in);
             y += kFileLine * k;
+        } else {
+            x = word(x, c, l.file, in * (beside ? .4f : .58f)) + (beside ? 7 : kBetween) * k;
         }
-        x = word(x, pen.soft, label(Label::AlsoChangedBy), in) + 6 * k;
-        x = word(x, c, l.other, w - x0 - x - othersWidth(f, l, k)) + 7 * k;
+        if (beside || l.apart)
+            x = word(x, pen.soft, label(Label::AlsoChangedBy), in) + 6 * k;
+        x = word(x, beside || l.apart ? c : pen.soft, l.other, w - x0 - x - othersWidth(f, l, k)) + 7 * k;
         if (!l.others.empty())
             word(x, c, l.others, in);
     }
@@ -1010,72 +1051,85 @@ void threads(Frame& f, Solids& s, const std::vector<std::optional<Cord>>& cords)
     }
 }
 
+struct Lane {
+    int   row  = 0;
+    float wait = 0;   // seconds until it is free
+};
+
 // Which of the lanes below the beam the slip of each message has: the first that was free
-// when it was sent, so that it keeps it.
-int laneOf(const Frame& f, const Message& m, float seconds)
+// when it was sent, so that it keeps it, or else the one that is free soonest.
+Lane laneOf(const Frame& f, const Message& m, float seconds, int lanes)
 {
     const auto                 stay = kFlyMs + static_cast<std::int64_t>(seconds * 1000);
     std::vector<const Message*> all;
     for (const Message& o : f.scene.messages)
-        if (o.seenMs && o.seenMs <= m.seenMs && o.seenMs + 60'000 > m.seenMs)
+        if (o.seenMs && !o.words.empty() && o.seenMs <= m.seenMs && o.seenMs + 60'000 > m.seenMs)
             all.push_back(&o);
     std::stable_sort(all.begin(), all.end(), [](const Message* a, const Message* b) { return a->seenMs < b->seenMs; });
-    std::vector<std::int64_t> until;
+    std::vector<std::int64_t> until(static_cast<std::size_t>(lanes), 0);
     for (const Message* o : all) {
-        std::size_t i = 0;
-        while (i < until.size() && until[i] > o->seenMs)
-            ++i;
-        if (i == until.size())
-            until.push_back(0);
-        until[i] = o->seenMs + stay;
+        auto i = std::find_if(until.begin(), until.end(), [&](std::int64_t t) { return t <= o->seenMs; });
+        if (i == until.end())
+            i = std::min_element(until.begin(), until.end());
+        const std::int64_t from = std::max(*i, o->seenMs);
+        *i                      = from + stay;
         if (o == &m)
-            return static_cast<int>(i);
+            return {static_cast<int>(i - until.begin()), static_cast<float>(from - o->seenMs) / 1000};
     }
-    return 0;
+    return {};
 }
 
 // A message: a ring that slides along the beam with its words on a slip of paper.
 void messages(Frame& f, Solids& s, const std::vector<std::optional<Cord>>& cords, float least)
 {
-    constexpr float kStays = 2.8f;
+    constexpr float kStays = 2.8f, kWaits = 60;
     const AtLevel   level(f.g, 1);
-    for (const Flying& m : flying(f, kStays)) {
+    const float     size = std::max(22.f, least * 1.15f), line = size * 1.23f;
+    // The slips hang above the labels, in as many lanes as fit there.
+    constexpr float kFirst = kBeamR + 84;
+    const float     step   = 54 + 2 * line;
+    float           hang   = 893;
+    for (const Place& p : f.layout.sessions)
+        hang = std::min(hang, p.v[Hang]);
+    const int lanes = std::clamp(static_cast<int>((hang - kFirst - 24 - 2 * line - 12) / step) + 1, 1, kLanes);
+
+    for (const Flying& m : flying(f, kStays + kWaits)) {
         const auto &a = cords[static_cast<std::size_t>(m.m->from)], &b = cords[static_cast<std::size_t>(m.m->to)];
-        const int   lane = laneOf(f, *m.m, kStays);
-        const float open = over(m.time.charge, 1.2f) * (1 - in3((m.time.landed - 2.2f) / .5f));
+        const auto  [lane, wait] = laneOf(f, *m.m, kStays, lanes);
+        // More at once than there are lanes: the ring stays where it landed until there is room.
+        const float open = over(m.time.charge, 1.2f) * (1 - in3((m.time.landed - wait - 2.2f) / .5f));
         if (!a || !b || open <= .02f)
             continue;
         const float x     = lerp(a->top.x, b->top.x, m.time.head) + 9 * ringing(m.time.landed, 5, 6);
         const float y     = a->top.y;
         const float sign  = b->top.x > a->top.x ? 1.f : -1.f;
         const float speed = m.time.landed < 0 ? std::sin(sat(m.time.launch / 1.5f) * kPi) : 0;
-        const float size  = std::max(22.f, least * 1.15f), most = std::max(486.f, size * 21);
+        const float most  = std::max(486.f, size * 21);
         const float swing = sign * (.09f * speed - .10f * ringing(m.time.landed, 1.1f, 1.6f));
         const float r     = lerp(kBeamR * .6f, kBeamR + 52, open);
         s.torus({x, y, 0}, Axes{{0, 1, 0}, {1, 0, 0}, {0, 0, 1}}, r, 13,
                 {.color = hex(0xd9b777), .rough = .32f, .kind = Bead});
-        // More at once than there are lanes: a ring without words. The call is in the stream.
-        if (lane >= kLanes || m.m->words.empty())
+        const float since = secondsSince(m.m->seenMs, f.now) - wait;
+        const float slip  = wait > 0 ? std::min(open, sat(since / .5f)) : open;
+        if (slip <= .02f || m.m->words.empty())
             continue;
 
         const auto words = wrap(f.g.metrics(), Font::Palatino, size, m.m->words, most - 40, 2);
         float      w     = 180;
         for (const Text& t : words)
             w = std::clamp(f.g.width(Font::Palatino, size, t) + 42, w, most);
-        const float line = size * 1.23f, h = (24 + line * static_cast<float>(words.size())) * std::min(open * 4, 1.f);
-        const Axes  q    = Axes{}.turned(kX, .15f + 1.45f * (1 - std::min(open, 1.f))).turned(matter::kZ, swing);
+        const float h    = (24 + line * static_cast<float>(words.size())) * std::min(slip * 4, 1.f);
+        const Axes  q    = Axes{}.turned(kX, .15f + 1.45f * (1 - std::min(slip, 1.f))).turned(matter::kZ, swing);
         // It hangs beside its ring rather than out of the picture.
         const float edge = f.W / 2 * .86f - w / 2;
-        const V3    ring{x, y + kBeamR + 34, kLabelZ - 10};
-        const float drop = 14 + static_cast<float>(lane) * (54 + 2 * line);
-        const V3    o{std::clamp(x, -edge, edge), ring.y + drop, ring.z};
+        const V3    o{std::clamp(x, -edge, edge), y + kFirst + static_cast<float>(lane) * step, kLabelZ - 10};
         Mat         paper{.color = kCream * .78f, .rough = .9f, .soft = .3f, .kind = Paper};
         paper.p[0] = w / 2;
         paper.p[1] = h / 2;
         s.box(q.at(o, 0, h / 2, 0), q, w / 2, h / 2, 2.2f, 2.2f, paper);
         for (const float side : {-.3f, .3f})
             s.rod({x, y + r * .8f, -r * .7f}, q.at(o, w * side, 6, 2), 1.8f, .5f, {.color = kCream * .4f});
-        if (open <= .6f)
+        if (slip <= .6f)
             continue;
         for (std::size_t j = 0; j < words.size(); ++j)
             f.g.text(Font::Palatino, size, q.at(o, 20 - w / 2, 10 + line * (static_cast<float>(j) + .82f), -4.2f), q.x,
