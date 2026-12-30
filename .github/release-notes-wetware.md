@@ -12,13 +12,15 @@ so does Ctrl+Alt+W for hiding.
 It stops drawing on a monitor whose desktop is covered, and while the session is
 locked or the display is off. Nothing leaves the machine.
 
-New in 1.0.1:
+New in 1.1.0:
 
-- Messages delivered while the desktop was covered or Wetware was hidden are shown
-  when the desktop is visible again: up to eight from the last hour, oldest first,
-  marked "earlier" with the time of delivery.
-- The installer refuses Windows builds below 26100. Version 1.0.0 installed there,
-  but no wallpaper appeared.
+- Classic, a ninth look: the canvas of Claude Explorer as a wallpaper, with its
+  discs, boxes and links on black.
+- Ridgeline has depth. Each range stands on its own plane over one ground, and the
+  camera slides the near ranges against the far ones.
+- "Dim what is quiet" in the tray menu lowers the light of everything but working
+  sessions, new calls, messages in flight and sessions that wait for you. It is off
+  by default.
 
 Works with or without Claude Explorer. Each installs, updates and uninstalls on
 its own.
