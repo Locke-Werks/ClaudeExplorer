@@ -17,8 +17,8 @@
 This repository ships two programs. **Claude Explorer** is the window described
 below: [download](https://github.com/Locke-Werks/ClaudeExplorer/releases/latest).
 **Wetware** is a live wallpaper of the same sessions, behind your desktop icons:
-[release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.2.0),
-[installer](https://github.com/Locke-Werks/ClaudeExplorer/releases/download/wetware-v1.2.0/Wetware-Setup.exe),
+[release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.3.0),
+[installer](https://github.com/Locke-Werks/ClaudeExplorer/releases/download/wetware-v1.3.0/Wetware-Setup.exe),
 [what it is](#wetware).
 
 [![Claude Explorer demo](https://img.youtube.com/vi/eFZSu8pUQnI/maxresdefault.jpg)](https://www.youtube.com/watch?v=eFZSu8pUQnI)
@@ -76,7 +76,7 @@ terminal output, messages. Press `Ctrl+Alt+W` before you share your screen. The
 wallpaper then stays hidden, also after a restart, until you show it again.
 
 Get it from the
-[Wetware 1.2.0 release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.2.0).
+[Wetware 1.3.0 release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.3.0).
 It is not marked as the latest release of this repository, because that is
 always Claude Explorer. The two install, update and uninstall separately, and
 each works with or without the other. Both can run at the same time.

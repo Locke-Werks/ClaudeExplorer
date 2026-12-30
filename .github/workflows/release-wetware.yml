@@ -8,7 +8,9 @@ on:
 
 env:
   # See release.yml for what a stale pin does. pre_install needs v0.4.0.
-  FORGE_VERSION: v0.4.1
+  # From v0.4.2 an uninstall leaves files it did not install. Wetware writes none
+  # into its folder.
+  FORGE_VERSION: v0.4.2
 
 jobs:
   release:
