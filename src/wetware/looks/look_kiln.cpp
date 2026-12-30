@@ -362,9 +362,23 @@ void compose(const Kiln& c, Pot& p)
     // What must be there takes its room first, the terminal gets the rest.
     const int two = most > 190 ? 2 : 1;
     w.name        = wrap(mt, Font::GillSemi, kName * f, s.name, in, most > 215 ? 2 : 1);
-    w.state       = wrap(mt, Font::Gill, kSmall * f, stateLine(s, c.f.now, s.state != State::Awaiting), in - share, two);
-    if (s.state == State::NeedsYou)
-        w.asks = wrap(mt, Font::Gill, kAsk * f, s.attention, in, two);
+    Text       state   = stateLine(s, c.f.now, s.state != State::Awaiting);
+    // On a low slate rather without the tokens than with a number that is cut.
+    if (two == 1 && c.f.g.width(Font::Gill, kSmall * f, state) > in - share)
+        state = stateLine(s, c.f.now, false);
+    w.state = wrap(mt, Font::Gill, kSmall * f, state, in - share, two);
+    if (s.state == State::NeedsYou) {
+        // The question matters most: rows, files and subagents give way to it, and on the
+        // lowest slates the state does too, which the glow of the pot tells as well.
+        const auto fits = [&] {
+            return static_cast<int>((most - kPad * 1.05f - kNameLine * static_cast<float>(w.name.size()) -
+                                     kStateLine * static_cast<float>(w.state.size())) / kAskLine);
+        };
+        w.asks = wrap(mt, Font::Gill, kAsk * f, s.attention, in, 4);
+        if (std::min(static_cast<int>(w.asks.size()), 2) > fits())
+            w.state.clear();
+        w.asks = wrap(mt, Font::Gill, kAsk * f, s.attention, in, std::clamp(fits(), 1, 4));
+    }
     float left = most - kPad * 1.05f - kSpace - kNameLine * static_cast<float>(w.name.size()) -
                  kStateLine * static_cast<float>(w.state.size()) - kAskLine * static_cast<float>(w.asks.size());
     w.shared = w.sharers > 0 && left > kFootLine;
