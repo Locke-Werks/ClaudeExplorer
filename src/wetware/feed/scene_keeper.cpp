@@ -935,10 +935,14 @@ void SceneKeeper::takeLine(const gui::AgentEvent& e)
         half.kind = NodeKind::Prompt;
         half.name = "prompt";
         // In the tags or the words of Claude Code: nobody typed that.
-        if ((e.detail.starts_with('<') && !object.starts_with('<'))
+        if ((e.detail.starts_with('<') && !object.starts_with('<')) || object.starts_with("<cross-session-message")
+            || object.starts_with("<agent-message") || object.starts_with("<task-notification")
             || e.detail.starts_with("Another Claude session sent ")) {
             half.kind = NodeKind::Told;
             half.name = "message";
+            // Cut off within its first tag, so the words come with the record.
+            if (object.starts_with('<'))
+                object.clear();
         }
     } else if (e.event == "SessionStart") {
         if (e.detail == "compact") {

@@ -16,10 +16,10 @@ There are no panels and no stream of calls at the top: each call is a node where
 |---|---|---|
 | Tissue: walls, chamber floors, veins, pores | A height field drawn at half size each frame (`bake.hlsl`), lit at full size (`bg.hlsl`) | behind everything |
 | Mantle with its growth rings | The same height field, around each organ | behind the spores |
-| Organs, subagents, nodes, spores, stalks | Solids: meshes that stay on the card, moved in the vertex shader (`forms.cpp`, `organs.cpp`, `surface.hlsl`) | the picture plane |
+| Organs, subagents, nodes, spores, stalks | Solids: meshes that stay on the card, moved in the vertex shader (`forms*.cpp`, `organs*.cpp`, `surface.hlsl`). Small ones on the screen use a mesh with fewer triangles | the picture plane |
 | Titles, names, light, particles | Quads of the canvas | on top |
 
-**Color.** Flesh is dark violet to plum, never red. Living light is acid green to gold in working organs and pale violet in resting ones. Families of nodes have hues of their own (below). Red is only the organ of a session that needs the user, and the skin right around it.
+**Color.** The floors of the chambers are near black indigo to blue violet, the walls run through plum, teal, ochre and pale flesh, never red. Organs come in five flesh colors (bone, ochre, teal, gray green, olive) and four body forms; the session's key picks both, so a session keeps its look. Living light is acid green to gold in working organs and pale violet in resting ones. Families of nodes have hues of their own (below). Red is only the organ of a session that needs the user, and the skin right around it.
 
 **Space.** `layout.cpp` splits the picture into one chamber for each session, by how much it has to show. The organ stands in the chamber with name and state beside or below it. Titled nodes are packed around it, nearest first. A node that has a place keeps it. When there is no room, the oldest finished node with the least importance lets go: it loses its title and sinks into the mantle as a spore. It is never dropped before its hour is over, and the name of a session never goes.
 
@@ -190,6 +190,19 @@ A node stays with its title until it lets go for want of room, and at least whil
 ## Growth of the log
 
 `wethook` registers five events more than before: PermissionRequest, PreCompact, Elicitation, ConfigChange and TeammateIdle. All of them are rare, a few lines in an hour at most, and none of them comes with a tool call that simply runs. Results and failures of tools come from the transcript, so there is still no line for each result. `cxhook` of Claude Explorer keeps its list. An existing registration is completed by the installer of the update, which runs `wethook install`.
+
+## Cost
+
+On an RTX 4090 at 2940x1848, with about 25 percent other load on the card:
+
+| Scene | On the card, median | 95th percentile | To build a frame |
+|---|---|---|---|
+| 1 session | 0.8 ms | 1.5 ms | 0.4 ms |
+| 5 sessions | 1.4 ms | 2.2 ms | 1.0 ms |
+| 9 sessions | 1.4 ms | 2.4 ms | 1.6 ms |
+| 14 sessions, 3286 nodes | 1.5 to 1.8 ms | 2.4 to 3.3 ms | 2.2 ms |
+
+The median is within the budget of 2 ms, the 95th percentile is not from five sessions on. Part of that is the other load: Cortex went from 0.95 to 1.7 ms in the same runs. Memory on the card is about 325 MB. The first picture takes about 110 ms, in which the forms are made. Lamps and ambient occlusion are off: they cost more than a millisecond and could not be told apart in a comparison. If it has to become cheaper, the organs and the tissue are the largest parts.
 
 ## Not shown
 

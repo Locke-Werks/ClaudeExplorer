@@ -194,7 +194,7 @@ bool clearlyDiffers(const Seen& a, const Seen& b)
 }
 
 struct Forms {
-    MeshPtr fine, coarse;
+    MeshPtr fine, coarse, small;
 };
 
 // By kind. `s` has to live as long as nobody else keeps them.
@@ -202,8 +202,9 @@ std::vector<Forms> allForms(Solids& s)
 {
     std::vector<Forms> all;
     for (int k = 0; k < kNodeKinds; ++k)
-        all.push_back({symbiont::nodeForm(s, static_cast<NodeKind>(k), true),
-                       symbiont::nodeForm(s, static_cast<NodeKind>(k), false)});
+        all.push_back({symbiont::nodeForm(s, static_cast<NodeKind>(k), symbiont::Detail::Near),
+                       symbiont::nodeForm(s, static_cast<NodeKind>(k), symbiont::Detail::Far),
+                       symbiont::nodeForm(s, static_cast<NodeKind>(k), symbiont::Detail::Small)});
     return all;
 }
 
@@ -215,6 +216,7 @@ const std::set<std::uint64_t>& nodeForms()
         for (const Forms& f : allForms(s)) {
             out.insert(formOf(*f.fine));
             out.insert(formOf(*f.coarse));
+            out.insert(formOf(*f.small));
         }
         return out;
     }();
@@ -360,6 +362,8 @@ TEST(everyKindOfNodeIsDrawnYoungAndOld)
         const auto kind   = static_cast<NodeKind>(k);
         const auto fine   = formOf(*forms[static_cast<std::size_t>(k)].fine);
         const auto coarse = formOf(*forms[static_cast<std::size_t>(k)].coarse);
+        const auto small  = formOf(*forms[static_cast<std::size_t>(k)].small);
+        const std::set<std::uint64_t> bodies{fine, small, coarse};
         for (const std::int64_t age : {std::int64_t{3'000}, std::int64_t{50 * 60'000}}) {
             const bool        young = age < 60'000;
             const std::string what  = nodeKind(k) + (young ? " young" : " old");
@@ -375,12 +379,14 @@ TEST(everyKindOfNodeIsDrawnYoungAndOld)
             };
             const Seen with = seen(settled(kind));
             CHECK_NOTE(with.bodies() > without.bodies(), what + " is not drawn");
-            const std::size_t drawn = instances(with, fine) + (coarse == fine ? 0 : instances(with, coarse));
+            std::size_t drawn = 0;
+            for (const std::uint64_t form : bodies)
+                drawn += instances(with, form);
             CHECK_NOTE(drawn == 1, what + " is drawn " + std::to_string(drawn) + " times in its form");
 
             const Seen done = seen(Outcome::Done), failed = seen(Outcome::Failed);
             const auto body = [&](const Seen& x) -> const Solid* {
-                for (const std::uint64_t form : {fine, coarse})
+                for (const std::uint64_t form : bodies)
                     if (const auto it = x.meshes.find(form); it != x.meshes.end() && !it->second.empty())
                         return &it->second.front();
                 return nullptr;

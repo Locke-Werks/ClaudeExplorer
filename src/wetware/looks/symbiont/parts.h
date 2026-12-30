@@ -58,7 +58,11 @@ enum class Skin { Node = 1, Organ = 2, Bud = 3, Stalk = 4 };
 // The bodies have a radius of about 1 around the origin, look at the viewer (-z) and have
 // their root at +y. uv.x of a vertex is how much the place glows, 0 to 1 (lens, seam, tip),
 // uv.y runs from 0 at the root to 1 at the end.
-MeshPtr nodeForm(Solids& s, NodeKind kind, bool fine);   // not fine: for spores, up to about 250 triangles
+// Far is for spores, up to about 250 triangles. Small is Near with about half of them, for
+// what is less than kSmallNode pixels in radius.
+enum class Detail { Far, Small, Near };
+inline constexpr float kSmallNode = 32;
+MeshPtr nodeForm(Solids& s, NodeKind kind, Detail detail);
 Col     nodeHue(NodeKind kind);                          // linear light, brightest channel 1
 
 // What a node looks like now. surface() and bend() get p.
@@ -102,7 +106,7 @@ void stalk(Solids& s, const Curve& k, const StalkLook& l);
 //
 //   data[0]   number of organs, number of buds, first organ, first bud
 //   data[1]   half width and half height of the picture in units, seconds (wrapped at 1024), 0
-//   data[2]   height of the stream in units, quiet level, 0, 0
+//   data[2]   height of the stream in units, quiet level, first cord, number of cords
 //   an organ, kOrganStride each:
 //     +0      chamber: middle x, y, half width, half height
 //     +1      organ x, y, R, radius of the mantle

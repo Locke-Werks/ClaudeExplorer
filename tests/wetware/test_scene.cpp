@@ -988,6 +988,18 @@ TEST(recordsOfTheTranscriptAreNodes)
     CHECK(fingerprint(s) == fingerprint(w.at(T0 + 200)));
 }
 
+TEST(aMessageCutOffInItsTagIsNoPrompt)
+{
+    Told w;
+    w.at(T0);
+    w.r.log = {line("a", "UserPromptSubmit", T0 + 100, "<cross-session-message from=\"made-up\" from-session=...")};
+    Scene s = w.at(T0 + 200);
+    CHECK_NOTE(s.nodes.size() == 1 && s.nodes[0].kind == NodeKind::Told && s.nodes[0].object.empty(), kinds(s));
+    w.said = {record("u1", NodeKind::Told, T0 + 300, "message", "the lamp is lit")};
+    s      = w.at(T0 + 400);
+    CHECK_NOTE(kinds(s) == "message=the lamp is lit;", kinds(s));
+}
+
 TEST(promptAndTurnEndAreInBothSources)
 {
     for (const bool logFirst : {true, false}) {

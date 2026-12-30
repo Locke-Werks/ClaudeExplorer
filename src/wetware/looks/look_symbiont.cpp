@@ -1,5 +1,6 @@
 #include "draw/kit.h"
 #include "looks/looks.h"
+#include "looks/symbiont/layout_boxes.h"
 #include "looks/symbiont/parts.h"
 
 #include <windows.h>
@@ -17,7 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <unordered_map>
+#include <functional>
 #include <vector>
 
 // Symbiont: the inside of one alien body. Every session is an organ in a chamber of its
@@ -33,6 +34,8 @@ constexpr Col kDusk{.42f, .30f, 1.f, 1};      // of a resting one
 constexpr Col kCalmLight{.10f, .62f, .72f, 1};// waiting on its background work
 constexpr Col kInk{.90f, .95f, .90f, 1};      // names
 constexpr Col kSulfur{1.f, .74f, .10f, 1};    // failures. Never red
+constexpr Col kAmber{1.f, .62f, .12f, 1};     // task lists
+constexpr Col kSpark{1.f, .92f, .62f, 1};     // messages and results
 
 float seconds(std::int64_t ms) { return static_cast<float>(ms) / 1000.f; }
 
@@ -64,11 +67,18 @@ private:
     void  tissues();
     void  organs();
     void  agents();
+    void  buds();
     void  tasks();
+    void  shared();
     void  nodes();
+    void  findTexts();
+    float clearOf(int session, V3 p) const;
+    Curve way(V3 from, V3 to, float bend, int session) const;
+    void  later(std::function<void()> words) { words_.push_back({g_.level, std::move(words)}); }
     void  names();
     void  messages();
     void  moments();
+    Emitter motes(const Beat& b, V3 at, Col c, int count, float life) const;
     Organ& of(int session) { return organs_[static_cast<std::size_t>(session)]; }
 
     Frame&             f_;
@@ -79,6 +89,10 @@ private:
     std::vector<Organ> organs_;
     std::vector<V3>    budAt_;   // by agent, z is 1 when it has a place
     std::vector<float> budR_;
+    // Areas of text by session. Stalks go around them, spores get small there.
+    std::vector<std::vector<Area>> texts_;
+    // All text, drawn last and in front of the solids, at the level of its body.
+    std::vector<std::pair<float, std::function<void()>>> words_;
 };
 
 void Picture::light()
@@ -94,9 +108,14 @@ void Picture::light()
     l.box[1]    = {norm(V3{.9f, .1f, -.35f}), .22f, {.5f, 1.9f, 1.5f, 1}, .3f};
     l.centre    = {0, 0, 0};
     l.radius    = .5f * std::sqrt(f_.W * f_.W + f_.H * f_.H) + 80;
-    l.ao        = .8f;
-    l.aoRadius  = 34;
+    l.ao        = 0;
     l.sunSize   = 3;
+    // Organs overlap and are dear to light. They glow by themselves, and lamps for all of
+    // them cost more than a millisecond without a difference that one could see.
+    l.lamps      = 0;
+    l.depthFirst = true;
+    l.shadowTaps = 4;
+    l.shadowSize = 2048;
 }
 
 void Picture::findOrgans()
@@ -200,7 +219,6 @@ void Picture::organs()
         const AtLevel level(g_, f_.level(static_cast<int>(i)));
         const Axes    a = Axes{}.turned(kY, .25f * wave(f_.t, 23, o.look.seed * 6)).turned(kX, .15f * wave(f_.t, 19, o.look.seed * 9));
         organ(s_, o.at, o.R * o.here, a, o.look);
-        g_.light(o.at * g_.scale(), 2.2f * o.R * g_.scale(), o.light * (.5f + .5f * o.look.glow));
     }
 }
 
@@ -220,6 +238,80 @@ void Picture::agents()
         budAt_[i] = mix(o.at, rest, a.life.goneMs ? here : over(born / 1.3f, 1.1f));
         budR_[i]  = p->v[kBudR] * (.4f + .6f * here);
     }
+}
+
+void Picture::findTexts()
+{
+    texts_.assign(organs_.size(), {});
+    const auto add = [&](int session, const Area& a) { texts_[static_cast<std::size_t>(session)].push_back(a); };
+    for (std::size_t i = 0; i < organs_.size(); ++i)
+        if (organs_[i].s && !organs_[i].s->life.goneMs)
+            add(static_cast<int>(i), nameArea(*organs_[i].place));
+    for (const Agent& a : f_.scene.agents)
+        if (const Place* p = f_.layout.panel(a.key); p && !a.life.goneMs && p->v[kBudLines] > 0)
+            add(a.session, budArea(*p));
+    for (const TaskList& t : f_.scene.tasks)
+        if (const Place* p = f_.layout.panel(t.key); p && !t.life.goneMs && p->v[kBudLines] > 0)
+            add(t.session, budArea(*p));
+    for (const Node& n : f_.scene.nodes)
+        if (const Place* p = f_.layout.node(n.key); p && p->v[kTitled] > 0 && p->v[kLetGo] <= 0)
+            add(n.session, titleArea(*p));
+}
+
+// A bow from one point to the other that keeps out of text: of a session, or of all with -1.
+// The bows it chooses from are weighed and not picked, so that it glides when a title comes
+// or goes.
+Curve Picture::way(V3 from, V3 to, float bend, int session) const
+{
+    constexpr float kBows[] = {0, -.16f, .16f, -.32f, .32f, -.5f, .5f};
+    constexpr int   kSteps  = 11;
+    constexpr float kClear  = 12;
+    const V3        d = to - from, n{d.y, -d.x, 0};
+    const auto      bow = [&](float b) { return Curve{from, from + d * .33f + n * b, from + d * .66f + n * b, to}; };
+
+    // Only what the widest bow can reach.
+    const float       reach = .4f * len(d) + 12;
+    const float       x0 = std::min(from.x, to.x) - reach, x1 = std::max(from.x, to.x) + reach;
+    const float       y0 = std::min(from.y, to.y) - reach, y1 = std::max(from.y, to.y) + reach;
+    std::vector<Area> near;
+    for (std::size_t i = 0; i < texts_.size(); ++i)
+        if (session < 0 || static_cast<std::size_t>(session) == i)
+            for (const Area& a : texts_[i])
+                if (a.x1 > x0 && a.x0 < x1 && a.y1 > y0 && a.y0 < y1)
+                    near.push_back(a);
+    float sum = 0, all = 0;
+    for (const float side : kBows) {
+        const float b    = bend + side;
+        const Curve c    = bow(b);
+        float       cost = 5 * b * b;
+        for (int i = 1; i < kSteps; ++i) {
+            const V3 p = c.at(static_cast<float>(i) / kSteps);
+            // Inside the picture as well.
+            cost += .1f * std::max({0.f, std::abs(p.x) - f_.W / 2 + 20, std::abs(p.y) - f_.H / 2 + 20});
+            for (const Area& a : near) {
+                if (p.x < a.x0 - kClear || p.x > a.x1 + kClear || p.y < a.y0 - kClear || p.y > a.y1 + kClear)
+                    continue;
+                const float dx = std::max({a.x0 - p.x, p.x - a.x1, 0.f}), dy = std::max({a.y0 - p.y, p.y - a.y1, 0.f});
+                cost += 1 - smooth(0, kClear, std::sqrt(dx * dx + dy * dy));
+            }
+        }
+        const float w = std::exp(-6 * std::min(cost, 12.f));
+        sum += w * b;
+        all += w;
+    }
+    return bow(sum / all);
+}
+
+// 1 away from all text of a session, falling to 0 inside: spores there get small and dark
+// instead of shining through letters.
+float Picture::clearOf(int session, V3 p) const
+{
+    float free = 1;
+    for (const Area& a : texts_[static_cast<std::size_t>(session)]) {
+        const float dx = std::max({a.x0 - p.x, p.x - a.x1, 0.f}), dy = std::max({a.y0 - p.y, p.y - a.y1, 0.f});
+        free           = std::min(free, smooth(2, 16, std::sqrt(dx * dx + dy * dy)));
+    }
+    return free;
 }
 
 void Picture::nodes()
@@ -250,34 +342,45 @@ void Picture::nodes()
                 l.glow += .6f * hit(seconds(f_.now - n.endSeenMs), .08f, 2);
             const V3 root = n.agent >= 0 && budR_[static_cast<std::size_t>(n.agent)] > 0
                                 ? budAt_[static_cast<std::size_t>(n.agent)] : o.at;
-            const V3    d   = at - root;
-            const V3    out = norm(V3{d.y, -d.x, 0}) * (.12f * len(d) * (seed - .5f));
             StalkLook   k;
             k.hue   = nodeHue(n.kind);
-            k.r0    = 5;
-            k.r1    = 2;
-            k.grown = ease(seen / .4f) * (1 - sink);
-            k.light = l.glow;
+            k.r0    = 4;
+            k.r1    = 1.6f;
+            k.grown = ease(seen / .4f) * (1 - sink) * o.here;
+            // At rest it is a dark cord. Light in it means that something runs.
+            k.light = .35f * l.glow;
             k.flow  = n.outcome == Outcome::Running ? 1.f : 0.f;
             if (n.endSeenMs && f_.now - n.endSeenMs < 420)
                 k.bead = 1 - seconds(f_.now - n.endSeenMs) / .42f;
             if (k.grown > .02f)
-                stalk(s_, {root, root + d * .33f + out, root + d * .66f + out, at}, k);
-            s_.mesh(nodeForm(s_, n.kind, true), at, a, V3{1, 1, 1} * (r * std::max(.05f, l.open)), nodeMat(n.kind, l), true);
-            if (p->v[kTitled] > 0 && sink <= 0) {
-                const float x = p->x + p->v[kNodeTextX], y = p->y + p->v[kNodeTextY], w = p->v[kNodeTextW];
-                const float in = ease((seen - .35f) / .3f);
-                const Col   c  = mix(kInk, nodeHue(n.kind), .45f) * (.62f * in);
-                const float done = g_.text(Font::SansSemi, kTitleSize, {x, y, 0}, kX, kY, c, n.name, w);
-                if (!n.object.empty() && done + 24 < w)
-                    g_.text(Font::Body, kTitleSize, {x + done + 6, y, 0}, kX, kY, kInk * (.45f * in), n.object, w - done - 6);
-                g_.claim({x + w / 2, y - .3f * kTitleSize, 0}, kX, kY, w / 2, .62f * kTitleSize);
+                stalk(s_, way(root, at, .12f * (seed - .5f), n.session), k);
+            s_.mesh(nodeForm(s_, n.kind, r * s_.unit() < kSmallNode ? Detail::Small : Detail::Near), at, a,
+                    V3{1, 1, 1} * (r * o.here * std::max(.05f, l.open)), nodeMat(n.kind, l), true);
+            if (p->v[kTitled] > 0 && sink <= 0 && o.here > .02f) {
+                const float       x = p->x + p->v[kNodeTextX], y = p->y + p->v[kNodeTextY], w = p->v[kNodeTextW];
+                const float in = ease((seen - .35f) / .3f) * o.here;
+                // With its alpha: ink that only gets darker ends as black letters on the flesh.
+                Col c = mix(kInk, nodeHue(n.kind), .4f) * (.82f * in), pale = kInk * (.6f * in);
+                c.a    = in;
+                pale.a = in;
+                // Nearly everything here has a title, so of a quiet session they fade sooner.
+                const AtLevel soon(g_, callLevel(f_, n.session, 2.5f * age));
+                later([this, &n, x, y, w, c, pale] {
+                    const float done = g_.text(Font::SansSemi, kTitleSize, {x, y, 0}, kX, kY, c, n.name, w);
+                    if (!n.object.empty() && done + kTitleGap + 12 < w)
+                        g_.text(Font::Body, kTitleSize, {x + done + kTitleGap, y, 0}, kX, kY, pale,
+                                n.object, w - done - kTitleGap);
+                });
+                const Area area = titleArea(*p);
+                g_.claim(area.middle(), kX, kY, area.w() / 2, area.h() / 2);
             }
         } else {
-            l.glow = .10f + .35f * std::exp(-age / 240);
+            const float free = clearOf(n.session, at);
+            l.glow           = (.10f + .35f * std::exp(-age / 240)) * free;
+            r *= (.4f + .6f * free) * o.here;
             Mat m  = nodeMat(n.kind, l);
             m.shadow = false;
-            s_.mesh(nodeForm(s_, n.kind, false), at, a, V3{1, 1, 1} * r, m, true);
+            s_.mesh(nodeForm(s_, n.kind, Detail::Far), at, a, V3{1, 1, 1} * r, m, true);
         }
     }
 }
@@ -293,31 +396,277 @@ void Picture::names()
         g_.busy  = o.s->state == State::Working;
         g_.still = true;
         const float x = p.x + p.v[kNameX], y = p.y + p.v[kNameY], w = p.v[kNameW], size = p.v[kNameSize];
+        const bool  red = o.s->state == State::NeedsYou;
         g_.text(Font::Head, size, {x, y, 0}, kX, kY, kInk * .95f, o.s->name, w);
-        const bool red = o.s->state == State::NeedsYou;
         g_.text(Font::Body, kStateSize, {x, y + kStateLine, 0}, kX, kY, red ? kRed : kInk * .6f, stateLine(*o.s, f_.now), w);
-        g_.claim({x + w / 2, y - .1f * size + 8, 0}, kX, kY, w / 2, .5f * size + 16);
+        // The one line of running text: what it wants, or the last thing on its terminal.
+        const Text& last = red ? o.s->attention : o.s->rows.empty() ? o.s->activity : o.s->rows.back().text;
+        if (red || o.s->state == State::Working)
+            g_.text(Font::Body, kTitleSize, {x, y + 2 * kStateLine, 0}, kX, kY, kInk * (red ? .8f : .55f), last, w);
+        const Area area = nameArea(p);
+        g_.claim(area.middle(), kX, kY, area.w() / 2, area.h() / 2);
         g_.busy = g_.still = false;
     }
 }
 
-void Picture::tasks() {}
+// Two lines beside a bud or a pod.
+void Picture::buds()
+{
+    for (std::size_t i = 0; i < budAt_.size(); ++i) {
+        if (budR_[i] <= 0)
+            continue;
+        const Agent&  a = f_.scene.agents[i];
+        const AtLevel level(g_, agentLevel(f_, static_cast<int>(i)));
+        OrganLook     l;
+        l.work = a.running ? 1.f : 0.f;
+        l.seed = h01(a.key);
+        l.time = t_;
+        l.beat = a.running ? .35f * hit(std::fmod(t_ + l.seed * 2, 1.4f), .09f, 6) : 0;
+        for (const Beat& b : beats_)
+            if (b.agent == static_cast<int>(i)) {
+                const float strong = b.kind == EventKind::AgentBorn || b.kind == EventKind::AgentFinishes ? 1.f : .7f;
+                l.glow = std::max(l.glow, strong * b.room * hit(b.age, .08f, 2.5f));
+            }
+        if (a.life.goneMs)
+            l.shrivel = ease(seconds(f_.now - a.life.goneMs) / 1.2f);
+        const bool nested = a.parent >= 0 && budR_[static_cast<std::size_t>(a.parent)] > 0;
+        const V3   from   = nested ? budAt_[static_cast<std::size_t>(a.parent)] : of(a.session).at;
+        stalk(s_, way(from, budAt_[i], .18f * (l.seed - .5f), a.session),
+              {.hue = kLiving, .r0 = 10, .r1 = 5, .grown = of(a.session).here, .flow = l.work,
+               .light = .08f + .14f * l.work + .5f * l.glow});
+        bud(s_, budAt_[i], budR_[i], Axes{}.turned(kY, .3f * wave(f_.t, 13, l.seed * 6)), l);
+
+        const Place* p = f_.layout.panel(a.key);
+        if (!p || a.life.goneMs || p->v[kBudLines] <= 0)
+            continue;
+        later([this, &a, p] {
+            const V3    at{p->x + p->v[kBudTextX], p->y + p->v[kBudTextY], 0};
+            const Text& top = a.type.empty() ? a.task : a.type;
+            g_.text(Font::SansSemi, kTitleSize, at, kX, kY, mix(kInk, kLiving, .35f) * .85f, top, p->v[kBudTextW]);
+            if (p->v[kBudLines] > 1 && !a.type.empty())
+                g_.text(Font::Body, kTitleSize, at + kY * kBudLine, kX, kY, kInk * .62f, a.task, p->v[kBudTextW]);
+        });
+        const Area area = budArea(*p);
+        g_.claim(area.middle(), kX, kY, area.w() / 2, area.h() / 2);
+    }
+}
+
+void Picture::tasks()
+{
+    for (const TaskList& t : f_.scene.tasks) {
+        const Place* p = f_.layout.panel(t.key);
+        const Organ& o = of(t.session);
+        if (!p || !o.s)
+            continue;
+        const AtLevel level(g_, f_.level(t.session));
+        const float   here = presence(t.life, f_.now), seed = h01(t.key);
+        const V3      at{p->x, p->y, 0};
+        OrganLook     l;
+        l.work = o.look.work;
+        l.seed = seed;
+        l.time = t_;
+        stalk(s_, way(o.at, at, .2f * (seed - .5f), t.session),
+              {.hue = kAmber, .r0 = 8, .r1 = 2, .grown = here * o.here, .flow = l.work, .light = .12f});
+        pod(s_, at, p->v[kBudR] * here, Axes{}.turned(kZ, .25f * (seed - .5f)), static_cast<int>(t.items.size()), t.done, l);
+        if (t.life.goneMs || p->v[kBudLines] <= 0)
+            continue;
+        later([this, &t, p] {
+            const auto active = std::find_if(t.items.begin(), t.items.end(),
+                                             [](const Todo& i) { return i.state == TodoState::Active; });
+            const V3   text{p->x + p->v[kBudTextX], p->y + p->v[kBudTextY], 0};
+            g_.text(Font::SansSemi, kTitleSize, text, kX, kY, mix(kInk, kAmber, .5f) * .85f, doneText(t), p->v[kBudTextW]);
+            if (p->v[kBudLines] > 1 && active != t.items.end())
+                g_.text(Font::Body, kTitleSize, text + kY * kBudLine, kX, kY, kInk * .62f, active->text, p->v[kBudTextW]);
+        });
+        const Area area = budArea(*p);
+        g_.claim(area.middle(), kX, kY, area.w() / 2, area.h() / 2);
+    }
+}
+
+// Two sessions at the same file or in the same repository have grown together.
+void Picture::shared()
+{
+    for (const Conflict& c : f_.scene.conflicts) {
+        const Organ &a = of(c.a), &b = of(c.b);
+        if (!a.s || !b.s)
+            continue;
+        const AtLevel level(g_, std::max(f_.level(c.a), f_.level(c.b)));
+        stalk(s_, way(a.at, b.at, -.14f, -1),
+              {.hue = c.sameFile ? kConflict : kDusk, .r0 = 9, .r1 = 9, .grown = std::min(a.here, b.here),
+               .flow = c.sameFile ? 1.f : 0.f, .light = c.sameFile ? .35f : .08f});
+    }
+}
 
 void Picture::messages()
 {
-    flights(f_, {.hot = {1.f, .95f, .7f, 1}, .cold = {.4f, .35f, .8f, 1}, .link = {.05f, .04f, .09f, 1}},
-            [&](const Flight& q) {
-                const V3 a = of(q.from).at, b = of(q.to).at, d = b - a;
-                const V3 n = V3{d.y, -d.x, 0} * .18f;
-                return Curve{a, a + d * .3f + n, a + d * .7f + n, b};
-            });
+    const auto path = [&](const Flight& q) { return way(of(q.from).at, of(q.to).at, .18f, -1); };
+    // The vessel that a message ran through: it swells around the body that passes, stays
+    // warm for a minute and is thin for the rest of the hour.
+    for (const Flight& q : flightsOf(f_)) {
+        const Organ &a = of(q.from), &b = of(q.to);
+        if (!a.s || !b.s)
+            continue;
+        const FlightTime t    = flightTime(q.age);
+        const float      warm = std::max(0.f, 1 - static_cast<float>(q.old) / static_cast<float>(kWarmMs));
+        const float      hour = 1 - static_cast<float>(q.old) / static_cast<float>(kLinkMs);
+        const bool       runs = q.flies && t.head > .12f && t.head < .94f;
+        const float      wide = 2.5f + 2 * hour + 4 * warm;
+        const AtLevel    level(g_, flightLevel(f_, q));
+        const float      out = q.flies ? t.head : 1.f;
+        if (out > .12f)
+            stalk(s_, path(q), {.hue = mix(kDusk, kSpark, warm), .r0 = wide, .r1 = wide,
+                                .grown = out * std::min(a.here, b.here), .bead = runs ? t.head : -1.f,
+                                .flow = warm, .light = .04f + .06f * hour + .3f * warm * warm});
+    }
+    flights(f_, {.hot = kSpark, .cold = kDusk, .width = 5, .link = {0, 0, 0, 0}}, path);
+}
+
+// What leaves or enters a body at `at`. Counts and light follow the room of its beat.
+Emitter Picture::motes(const Beat& b, V3 at, Col c, int count, float life) const
+{
+    Emitter e;
+    e.at       = at;
+    e.count    = static_cast<int>(static_cast<float>(count) * b.room);
+    e.life     = life;
+    e.vary     = .5f;
+    e.age      = b.age;
+    e.size     = 3;
+    e.sizeEnd  = 1;
+    e.drag     = 2.6f;
+    e.wander   = 18;
+    e.color    = c * (.8f * b.room);
+    e.colorEnd = c * (.15f * b.room);
+    e.seed     = b.subject + static_cast<Key>(b.kind) * 97;
+    return e;
 }
 
 void Picture::moments()
 {
-    for (const Beat& b : beats_)
-        if (b.session >= 0 && of(b.session).s && loudness(b.kind) >= 5)
-            g_.shock({of(b.session).at, b.age, 10 * b.room, 700, 110, 1.6f});
+    // The bodies themselves show most of it, see findOrgans(), buds() and nodes().
+    for (const Beat& b : beats_) {
+        if (b.session < 0 || !of(b.session).s)
+            continue;
+        const Organ& o     = of(b.session);
+        const V3     bud   = b.agent >= 0 && budR_[static_cast<std::size_t>(b.agent)] > 0
+                                 ? budAt_[static_cast<std::size_t>(b.agent)] : o.at;
+        const auto   front = [&](V3 at, float age, float push) { g_.shock({at, age, push * b.room, 900, 110, 1.8f}); };
+        const auto   burst = [&](V3 at, Col c, int count, float life, float fast) {
+            Emitter e = motes(b, at, c, count, life);
+            e.ball    = .5f * o.R;
+            e.outward = fast;
+            e.stretch = .03f;
+            return e;
+        };
+        switch (b.kind) {
+        case EventKind::SessionAppears:
+            front(o.at, b.age, 12);
+            g_.emit(burst(o.at, kLiving, 420, 2.6f, 520));
+            break;
+        case EventKind::SessionEnds: {
+            // Its light drains into the flesh below.
+            Emitter e = motes(b, o.at, kDusk, 380, 2.8f);
+            e.ball    = o.R;
+            e.gravity = {0, 150, 120};
+            e.swirl   = .08f;
+            g_.emit(e);
+            break;
+        }
+        case EventKind::SessionWaits: {
+            front(o.at, b.age, 14);
+            g_.emit(burst(o.at, kRed, 260, 1.8f, 380));
+            break;
+        }
+        case EventKind::SessionRests: {
+            Emitter e  = motes(b, o.at, kCalmLight, 160, 3.2f);
+            e.ball     = 1.1f * o.R;
+            e.velocity = {0, 34, 0};
+            g_.emit(e);
+            break;
+        }
+        case EventKind::SessionWakes: {
+            // Up through the organ, from its root.
+            Emitter e  = motes(b, o.at + V3{0, .8f * o.R, 0}, kLiving, 360, 1.7f);
+            e.ball     = .55f * o.R;
+            e.stagger  = .6f;
+            e.velocity = {0, -420, 0};
+            e.swirl    = .12f;
+            e.stretch  = .04f;
+            g_.emit(e);
+            front(o.at, b.age, 7);
+            break;
+        }
+        case EventKind::SessionCompacts: {
+            Emitter e = motes(b, o.at, kDusk, 520, 1.2f);
+            e.ball    = o.M;
+            e.target  = o.at;
+            e.pull    = 1;
+            e.swirl   = .25f;
+            e.stagger = .5f;
+            g_.emit(e);
+            // It lets go again.
+            if (b.age > 1.55f) {
+                front(o.at, b.age - 1.55f, 12);
+                Emitter back = burst(o.at, kDusk, 300, 1.6f, 460);
+                back.age     = b.age - 1.55f;
+                back.seed += 1;
+                g_.emit(back);
+            }
+            break;
+        }
+        case EventKind::AgentBorn:
+            front(bud, b.age, 6);
+            g_.emit(burst(bud, kLiving, 180, 1.6f, 300));
+            break;
+        case EventKind::AgentFinishes: {
+            Emitter e = motes(b, bud, kLiving, 220, 1.1f);
+            e.ball    = .3f * o.R;
+            e.target  = o.at;
+            e.pull    = 1;
+            e.stretch = .05f;
+            g_.emit(e);
+            break;
+        }
+        case EventKind::CallStarts: {
+            Emitter e = burst(bud, kLiving, static_cast<int>(60 * b.flash), .9f, 260);
+            g_.emit(e);
+            break;
+        }
+        case EventKind::ResultArrives: {
+            Emitter e = motes(b, bud, kSpark, static_cast<int>(50 * b.flash), .7f);
+            e.ball    = 1.2f * o.R;
+            e.target  = bud;
+            e.pull    = 1;
+            g_.emit(e);
+            break;
+        }
+        case EventKind::MessageFails: {
+            // It spills over the floor of its own chamber and goes out.
+            Emitter e = motes(b, o.at, kSulfur, 320, 2.4f);
+            e.ball    = .4f * o.R;
+            e.outward = 420;
+            e.gravity = {0, 260, 60};
+            e.stretch = .03f;
+            g_.emit(e);
+            break;
+        }
+        case EventKind::MessageCharges:
+        case EventKind::MessageLaunches:
+        case EventKind::MessageLands:
+            // By flights(), which also knows those of the past. One that has no receiver
+            // yet has no flight: its light gathers here.
+            if (b.kind == EventKind::MessageCharges) {
+                Emitter e = motes(b, o.at, kSpark, 200, .9f);
+                e.ball    = 1.6f * o.R;
+                e.target  = o.at;
+                e.pull    = 1;
+                e.swirl   = .4f;
+                g_.emit(e);
+            }
+            break;
+        case EventKind::kKinds:
+            break;
+        }
+    }
 }
 
 void Picture::draw()
@@ -326,30 +675,22 @@ void Picture::draw()
     light();
     findOrgans();
     agents();
+    findTexts();
     tissues();
     organs();
-    for (std::size_t i = 0; i < budAt_.size(); ++i)
-        if (budR_[i] > 0) {
-            const Agent&  a = f_.scene.agents[i];
-            const AtLevel level(g_, agentLevel(f_, static_cast<int>(i)));
-            OrganLook     l;
-            l.work = a.running ? 1.f : 0.f;
-            l.seed = h01(a.key);
-            l.time = t_;
-            const V3 from = a.parent >= 0 && budR_[static_cast<std::size_t>(a.parent)] > 0
-                                ? budAt_[static_cast<std::size_t>(a.parent)] : of(a.session).at;
-            const V3 d = budAt_[i] - from;
-            stalk(s_, {from, from + d * .33f, from + d * .66f, budAt_[i]}, {.hue = kLiving, .r0 = 12, .r1 = 7, .light = l.work});
-            bud(s_, budAt_[i], budR_[i], Axes{}, l);
-            if (const Place* p = f_.layout.panel(a.key); p && !a.life.goneMs)
-                g_.text(Font::SansSemi, kTitleSize, {p->x + p->v[kBudTextX], p->y + p->v[kBudTextY], 0}, kX, kY, kInk * .8f,
-                        a.task.empty() ? a.type : a.task, p->v[kBudTextW]);
-        }
+    shared();
+    buds();
     nodes();
     tasks();
     moments();
     messages();
+    const std::size_t from = g_.inst.size();
+    for (const auto& [level, words] : words_) {
+        const AtLevel at(g_, level);
+        words();
+    }
     names();
+    g_.overlay(from);
 }
 
 void drawSymbiont(Frame& f) { Picture(f).draw(); }
