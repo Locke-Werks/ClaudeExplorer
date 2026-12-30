@@ -256,7 +256,7 @@ bool layout(LayoutTask& task, Layout& out)
 
     // With one or two the prints are never beside each other, and may be longer.
     const float most  = few ? (n == 1 ? .64f : .56f) * span : (span - std::min(480.f, .3f * span)) / 2;
-    const float least = std::min(few ? 660.f : 690.f, most);
+    const float least = std::min(few ? 780.f : 690.f, most);
     for (std::size_t c = 0; c < 2; ++c) {
         const Column&     col = f.columns[c];
         const std::size_t in  = col.of.size();
@@ -512,7 +512,7 @@ private:
         a.x1   = p->x + p->hw;
         a.y    = p->y;
         // Room for the torn end inside the picture.
-        (a.dir < 0 ? a.x1 : a.x0) += a.dir * a.red * std::max(a.half * 2.15f - 70, 10.f);
+        (a.dir < 0 ? a.x1 : a.x0) += a.dir * a.red * std::max(a.half * 2.6f - 52, 10.f);
         const float nod = a.hitAge < 4 ? a.hit * 5 * ringing(a.hitAge - .32f, 1.7f, 2.2f) : 0;
         const float slow = 7.5f + .6f * static_cast<float>(index % 9);
         a.fy            = 3.5f * a.form.live * wave(f.t, slow, seed * 1.7f) + nod +
@@ -535,6 +535,18 @@ private:
     {
         for (std::size_t i = 1; i < way.size(); ++i)
             way[i].s = way[i - 1].s + len(way[i].p - way[i - 1].p);
+    }
+
+    // How far a tape has turned from level to hanging at part v of its corner. It gets into
+    // the bend and out of it by and by, as paper does: a circle would begin with a jolt.
+    static float turned(float v)
+    {
+        constexpr float kIn = .25f;
+        v                   = sat(v);
+        const float part    = v < kIn       ? v * v / (2 * kIn)
+                              : v < 1 - kIn ? v - kIn / 2
+                                            : 1 - kIn - (1 - v) * (1 - v) / (2 * kIn);
+        return part / (1 - kIn) * kPi / 2;
     }
 
     // ------------------------------------------------------------- one tape
@@ -583,17 +595,24 @@ private:
         }
         // The end: a short curl to the back, or, waiting for the user, a corner beyond the
         // words from which it hangs down.
-        const float bend = hw * 1.15f, under = a.place->v[Hang] * a.k;
-        const float hang = std::clamp(under - .15f * hw - 16, 26.f, 98.f);
+        // The corner is so long that its inner edge has a small radius left: no fold there.
+        const float bend = hw * 2.5f, under = a.place->v[Hang] * a.k;
+        const float hang = std::clamp(under - .58f * hw - 16, 20.f, 98.f);
+        const float each = (bend + hang) / kEnd;
+        V3          torn = out;
         for (int i = 1; i <= kEnd; ++i, ++n) {
             const float u = static_cast<float>(i) / kEnd, w = u * m.curl * kPi;
             const float sag  = std::min(26.f, under * .3f) * u * u;
             const V3    curl = out + V3{-d * (46 * std::sin(w)), sag, 46 * (1 - std::cos(w))};
-            const float c = std::min(u / .5f, 1.f) * kPi / 2, l = std::max(u - .5f, 0.f) / .5f;
-            const float sway = 11 * l * wave(t, 3.4f, seed + l * 2);
-            const V3    torn = out + V3{-d * bend * std::sin(c) + sway, bend * (1 - std::cos(c)) + hang * l,
-                                        30 * std::sin(c * 2) - .55f * hang * l * l + sway};
-            way[n].p = mix(curl, torn, a.red);
+            // One line all the way: every step goes where the tape points in its middle.
+            const float turn = turned((static_cast<float>(i) - .5f) * each / bend);
+            torn             = torn + V3{-d * std::cos(turn), std::sin(turn), 0} * each;
+            const float c    = turned(static_cast<float>(i) * each / bend);
+            const float back = std::sin(std::min(static_cast<float>(i) * each / bend, 1.f) * kPi);
+            // Both start level, or they would put a crease into the paper.
+            const float loose = u * u * u, sway = 11 * loose * wave(t, 3.4f, seed + u * 2);
+            const V3    rest{sway, 0, 10 * back * back - .55f * hang * loose + sway};
+            way[n].p = mix(curl, torn + rest, a.red);
             way[n].w = norm(mix(kY, V3{d * std::sin(c), std::cos(c), 0}, a.red));
         }
         measure(way);
@@ -809,25 +828,39 @@ private:
         g.claim(spot((a.x1 - a.x0) / 2 - kPad, (top + low) / 2), kX, kY, maxW / 2 + 4 * k, (low - top) / 2 * k);
     }
 
-    // A file that another session changed as well. Returns how many lines that took.
+    // A file that another session changed as well, and how many more such there are. Returns
+    // how many lines that took.
     int shared(const Tape& a, V3 o, float maxW, Col c)
     {
-        shared_ = false;
+        const Conflict* first = nullptr;
+        const Session*  other = nullptr;
+        int             more  = 0;
         for (const Conflict& q : f.scene.conflicts) {
             if (!q.sameFile || (q.a != a.index && q.b != a.index))
                 continue;
-            const Session& other = f.scene.sessions[static_cast<std::size_t>(q.a == a.index ? q.b : q.a)];
-            const float    size  = kRow * a.k;
-            const Text&    also  = label(Label::AlsoChangedBy);
-            const float    gap = size * .6f, mid = g.width(Font::Mono, size, also);
-            const float    most = std::max(maxW - mid - 2 * gap, 0.f) * .6f;
-            float          x    = g.text(Font::Mono, size, o, kX, kY, c, q.name, most) + gap;
-            x += g.text(Font::Mono, size, o + kX * x, kX, kY, c, also) + gap;
-            g.text(Font::Mono, size, o + kX * x, kX, kY, c, other.name, maxW - x);
-            shared_ = true;
-            return 1;
+            const Session& with = f.scene.sessions[static_cast<std::size_t>(q.a == a.index ? q.b : q.a)];
+            if (with.life.goneMs)
+                continue;
+            if (first)
+                ++more;
+            else
+                first = &q, other = &with;
         }
-        return 0;
+        shared_ = first != nullptr;
+        if (!first)
+            return 0;
+        const float size = kRow * a.k, gap = size * .6f;
+        const Text& also = label(Label::AlsoChangedBy);
+        const Text  rest = more ? moreText(more) : Text();
+        // The count has its room before the names get theirs, so it is never cut.
+        const float room = maxW - (more ? g.width(Font::Mono, size, rest) + gap : 0);
+        const float most = std::max(room - g.width(Font::Mono, size, also) - 2 * gap, 0.f) * .6f;
+        float       x    = g.text(Font::Mono, size, o, kX, kY, c, first->name, most) + gap;
+        x += g.text(Font::Mono, size, o + kX * x, kX, kY, c, also) + gap;
+        x += g.text(Font::Mono, size, o + kX * x, kX, kY, c, other->name, room - x) + gap;
+        if (more)
+            g.text(Font::Mono, size, o + kX * x, kX, kY, c, rest);
+        return 1;
     }
 
     // ------------------------------------------- subagents: narrow tapes
@@ -933,7 +966,7 @@ private:
         return nullptr;
     }
 
-    // Seconds from landing until it is drawn in. Flights end by themselves after 2.4.
+    // Seconds from landing until it is drawn in.
     static constexpr float kStays = 2.4f;
 
     void messages()
