@@ -84,7 +84,7 @@ void dimQuiet(Frame& f, float dim)
     if (dim <= 0)
         return;
     f.quiet         = 1 - dim * (1 - kLeft);
-    f.g.level       = f.quiet;
+    f.g.level = f.g.solids.level = f.quiet;
     f.style.ambient = f.quiet;
 
     const Scene&       s = f.scene;

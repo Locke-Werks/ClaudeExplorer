@@ -14,5 +14,14 @@ extern const Look kSlipstream;
 extern const Look kRidgeline;
 extern const Look kAbyss;
 extern const Look kClassic;
+extern const Look kDatum;
+extern const Look kKiln;
+extern const Look kQuipu;
+extern const Look kIntaglio;
+extern const Look kFirn;
+extern const Look kMeniscus;
+extern const Look kCounterpoise;
+extern const Look kCatalogue;
+extern const Look kTelex;
 
 } // namespace cx::wet

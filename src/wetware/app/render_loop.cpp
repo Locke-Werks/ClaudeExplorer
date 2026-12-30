@@ -263,8 +263,9 @@ void RenderLoop::warmUp(Renderer& r, const Monitor& m)
     style.shafts = 1;
     style.ambient = .5f;
 
-    Canvas g;
-    g.begin(r.beginGlyphs(), 1, style.dist);
+    Glyphs& glyphs = r.beginGlyphs();
+    Canvas  g;
+    g.begin(glyphs, 1, style.dist);
     g.glow({}, 200, {1, 1, 1});
     g.line({-200, 0, 0}, {200, 0, 0}, 2, 2, {1, 1, 1});
     g.trail(0);
@@ -278,9 +279,32 @@ void RenderLoop::warmUp(Renderer& r, const Monitor& m)
     g.shock(shock);
     g.lights.push_back({{}, 200, {1, 1, 1}});
 
+    // The same with one solid of each kind, for the looks that have shaders for them.
+    Canvas s;
+    s.begin(glyphs, 1, style.dist);
+    s.solids.use();
+    s.solids.box({}, {}, 100, 100, 20, 2, {});
+    s.solids.cylinder({}, {}, 50, 50, 2, {});
+    s.solids.glassBox({}, {}, 100, 100, 20, 2, {});
+    Form form;
+    form.sheet(2, 2, [](float u, float v) { return V3{u, v, 0}; });
+    s.solids.mesh(makeMesh(std::move(form)), {}, {}, {100, 100, 100}, {}, true);
+    s.solids.bakes.fill({64, 64, 1, false});
+    s.solids.studio.shadowSize = 1024;
+    s.glow({}, 200, {1, 1, 1});
+    s.line({-200, 0, 0}, {200, 0, 0}, 2, 2, {1, 1, 1});
+    s.emit(e);
+    s.lights = g.lights;
+
+    // Those that nobody sees yet are drawn small: a shader is made for the format of a
+    // target, not for its size, and four samples of a whole monitor are 200 MB.
     std::vector<Picture> pictures;
     const auto           add = [&](const Look& look) {
-        pictures.push_back({g, style, look.background, 1, w, h, -1, 0});
+        const LookShaders& own   = look.shaders;
+        const bool         solid = !own.solid.empty() || !own.glass.empty() || !own.bake.empty();
+        const bool         whole = !solid || &look == look_;
+        pictures.push_back({solid ? s : g, style, look.background, 1, whole ? w : std::min(w, 256),
+                            whole ? h : std::min(h, 160), -1, 0, own});
     };
     add(*look_);
     for (const Look* look : sources_.looks)
@@ -382,7 +406,8 @@ void RenderLoop::frame(View& v, double now)
                     static_cast<int>(m.bounds.right - m.bounds.left),
                     static_cast<int>(m.bounds.bottom - m.bounds.top),
                     v.id,
-                    static_cast<float>(time.dt)};
+                    static_cast<float>(time.dt),
+                    shown.look->shaders};
     r.render(p, out, v.surface->target());
     v.may = false;
 

@@ -1,7 +1,8 @@
 # Shaders are compiled by fxc during the build and end up as byte arrays in
 # headers. The program needs no shader compiler and no shader files.
 #
-#   wet_compile_shader(target file.hlsl entry profile variable)
+#   wet_compile_shader(target file.hlsl entry profile variable
+#                      [INCLUDE folder] [DEFINES name...])
 #
 # gives `target` the header "<variable>.h" with `const BYTE variable[]`. BYTE
 # comes from windows.h, which has to be included first. Shaders outside of
@@ -48,7 +49,7 @@ endif()
 
 # fxc cannot write a dependency file, so the includes are read here. Each file is
 # also a dependency of the configure step: a new #include is seen at once.
-function(_wet_shader_includes file out_var)
+function(_wet_shader_includes file dirs out_var)
     set(_seen "")
     set(_open "${file}")
     while(_open)
@@ -61,19 +62,28 @@ function(_wet_shader_includes file out_var)
         file(STRINGS "${_file}" _lines REGEX "^[ \t]*#[ \t]*include[ \t]+\"")
         foreach(_line IN LISTS _lines)
             string(REGEX REPLACE "^[^\"]*\"([^\"]+)\".*$" "\\1" _name "${_line}")
-            if(EXISTS "${_dir}/${_name}")
-                list(APPEND _open "${_dir}/${_name}")
-            else()
-                list(APPEND _open "${WET_SHADER_DIR}/${_name}")
-            endif()
+            foreach(_place IN ITEMS "${_dir}" ${dirs} "${WET_SHADER_DIR}")
+                if(EXISTS "${_place}/${_name}")
+                    list(APPEND _open "${_place}/${_name}")
+                    break()
+                endif()
+            endforeach()
         endforeach()
     endwhile()
     set(${out_var} "${_seen}" PARENT_SCOPE)
 endfunction()
 
 function(wet_compile_shader target file entry profile variable)
+    cmake_parse_arguments(A "" "INCLUDE" "DEFINES" ${ARGN})
     cmake_path(ABSOLUTE_PATH file BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE)
-    _wet_shader_includes("${file}" _depends)
+    set(_more "")
+    if(A_INCLUDE)
+        list(APPEND _more /I "${A_INCLUDE}")
+    endif()
+    foreach(_define IN LISTS A_DEFINES)
+        list(APPEND _more /D "${_define}=1")
+    endforeach()
+    _wet_shader_includes("${file}" "${A_INCLUDE}" _depends)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_depends})
 
     set(_dir "${CMAKE_CURRENT_BINARY_DIR}/shaders")
@@ -84,7 +94,7 @@ function(wet_compile_shader target file entry profile variable)
         OUTPUT "${_header}"
         COMMAND "${WET_FXC}" /nologo /WX /O3 /Qstrip_debug /Qstrip_reflect
                 /T ${profile} /E ${entry} /Vn ${variable}
-                /I "${WET_SHADER_DIR}" /Fh "${_header}" "${file}"
+                ${_more} /I "${WET_SHADER_DIR}" /Fh "${_header}" "${file}"
         DEPENDS ${_depends} "${WET_FXC}"
         COMMENT "Shader ${variable}"
         VERBATIM

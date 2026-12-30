@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
 #include <vector>
@@ -50,7 +51,8 @@ private:
 
     using Face = Microsoft::WRL::ComPtr<IDWriteFontFace>;
 
-    Face             systemFace(const wchar_t* family) const;
+    void             load(std::size_t font) const;
+    Face             systemFace(const wchar_t* family, int weight = 400) const;
     Face             bundledFace(const unsigned char* data, std::size_t size) const;
     GlyphSource      find(Font f, char32_t c) const;
     bool             fallback(Font f, char32_t c, GlyphSource& out) const;
@@ -59,11 +61,14 @@ private:
     Microsoft::WRL::ComPtr<IDWriteFactory5>              factory_;
     Microsoft::WRL::ComPtr<IDWriteInMemoryFontFileLoader> loader_;
     Microsoft::WRL::ComPtr<IDWriteFontFallback>          fallback_;
-    std::array<Face, 3>                                  faces_;
     float                                                cell_ = 0.6f;   // of Mono, em
-    std::array<std::array<GlyphSource, kQuick>, 3>       quick_{};
 
-    mutable std::shared_mutex                              mutex_;
+    // Those of the system are filled once, by whoever asks for one first.
+    mutable std::array<Face, kFonts>                            faces_;
+    mutable std::array<std::array<GlyphSource, kQuick>, kFonts> quick_{};
+    mutable std::array<std::once_flag, kFonts>                  loaded_;
+
+    mutable std::shared_mutex                             mutex_;
     mutable std::unordered_map<std::uint32_t, GlyphSource> found_;
     mutable std::vector<Face>                              others_;
 };

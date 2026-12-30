@@ -20,6 +20,10 @@ struct ID3D11RenderTargetView;
 // in their order, trails, light shafts, seven steps of bloom, one pass for tone
 // mapping. Linear FP16 up to the output. The budget is 2 ms at 2940x1848, for 95 of
 // 100 pictures.
+//
+// For a look with solids, a shadow map, occlusion and the opaque ones with four samples
+// come after the background, and the instances are drawn into the same target, hidden by
+// what stands in front of them. See solid_pass.h.
 namespace cx::wet {
 
 // Font files and metrics, shared by all renderers. Safe on any thread.
@@ -49,6 +53,8 @@ struct Picture {
     // 0 or less starts without old trails.
     int   view = 0;
     float dt   = 0;
+
+    LookShaders shaders = {};   // Look::shaders
 };
 
 // Where the time of one picture goes on the card, in ms. `wait` is not in the total:
@@ -57,6 +63,7 @@ struct Picture {
 struct PassTimes {
     double total = 0, background = 0, trails = 0, shapes = 0, bloom = 0, shafts = 0, final = 0;
     double wait = 0;
+    double solids = 0;   // shadow map, occlusion and opaque solids
 };
 
 // How much of a picture is drawn. Each keeps what the one before leaves out.
@@ -99,7 +106,7 @@ public:
     // Offscreen, as sRGB BGRA8. For tests and pictures. False when it failed.
     virtual bool renderToPixels(const Picture& p, std::vector<std::uint8_t>& bgra) = 0;
 
-    // Draws these, all of one size, into a target of its own, and waits until the card
+    // Draws these, none larger than the first, into a target of its own, and waits until the card
     // is done. A driver finishes a shader at its first use, which takes many frames,
     // so do this before anybody looks. Leaves no trails and no times behind.
     virtual void warmUp(std::span<const Picture> pictures, const Output& o) = 0;

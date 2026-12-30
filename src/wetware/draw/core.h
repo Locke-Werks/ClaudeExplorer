@@ -108,8 +108,9 @@ std::vector<Drawable> drawables(const Frame& f);
 // The panel with everything in it, and its claim. Text only from the scene.
 void panel(Frame& f, const Drawable& d, V3 centre, V3 ux, V3 uy, const PanelInk& ink);
 
-// The stream of calls at the top. Call it last. It ignores camera and scale.
-void stream(Frame& f, Col tool, Col text);
+// The stream of calls at the top. Call it last. It ignores camera and scale. `inked` for
+// colors from ink(), which fade by their cover: on a light picture.
+void stream(Frame& f, Col tool, Col text, bool inked = false);
 
 // A message on any path: at(0) is the sender, at(1) the receiver.
 struct Flight {
@@ -167,7 +168,8 @@ struct CheckResult {
     std::vector<std::string> problems;   // no text of the scene in it
 };
 // Compares all claimed areas on screen after the camera: no overlap, none
-// outside, none in the stream.
+// outside, none in the stream, and no opaque solid in front of one. It does not see
+// meshes that a look's bend() moves.
 CheckResult checkClaims(const Canvas& g, const Style& s, float W, float H, float ui = 1);
 
 } // namespace cx::wet

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "draw/math.h"
+#include "draw/solids.h"
 #include "scene/scene.h"
 
 #include <cmath>
@@ -11,40 +13,11 @@
 // What a look draws on: a list of instanced quads, and nothing of the device.
 //
 // The origin is the middle of the picture, x goes right, y down and z away from
-// the viewer. At z = 0 one unit is one pixel times the canvas scale. There is no
-// depth buffer: what is drawn later lies on top, and `occ` hides what is below.
+// the viewer. At z = 0 one unit is one pixel times the canvas scale. The quads have
+// no depth among themselves: what is drawn later lies on top, and `occ` hides what is
+// below. Only `solids`, for a look that has any, hide them by depth.
 // Colors are linear light, additive unless they have alpha. Above 1 they bloom.
 namespace cx::wet {
-
-struct V3 {
-    float x = 0, y = 0, z = 0;
-};
-inline V3    operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-inline V3    operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-inline V3    operator*(V3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
-inline float len(V3 a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
-inline V3    norm(V3 a)
-{
-    const float l = len(a);
-    return l > 1e-5f ? a * (1 / l) : V3{1, 0, 0};
-}
-inline V3 mix(V3 a, V3 b, float t) { return a + (b - a) * t; }
-
-struct Col {
-    float r = 0, g = 0, b = 0, a = 0;
-};
-inline Col operator*(Col c, float s) { return {c.r * s, c.g * s, c.b * s, c.a}; }
-inline Col operator+(Col a, Col b) { return {a.r + b.r, a.g + b.g, a.b + b.b, a.a + b.a}; }
-inline Col mix(Col a, Col b, float t)
-{
-    return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t,
-            a.a + (b.a - a.a) * t};
-}
-
-inline constexpr float kPi  = 3.14159265f;
-inline constexpr float kTau = 6.2831853f;
-inline constexpr V3    kX{1, 0, 0};
-inline constexpr V3    kY{0, 1, 0};
 
 // One quad as the shader reads it. The meaning of the fields by type is in
 // render/shaders/common.hlsli.
@@ -67,7 +40,17 @@ enum class Shape {
     Quad = 6,
 };
 
-enum class Font { Mono = 0, Head = 1, Body = 2 };
+// Those after Body come from the system, are loaded when a look first asks for one, and
+// have a substitute where they are not installed. See kFamilies in render/fonts.cpp.
+enum class Font {
+    Mono = 0, Head = 1, Body = 2,
+    DinLight, Din, DinBold,       // Bahnschrift 300, 400, 600
+    Gill, GillSemi, GillBold,     // Gill Sans MT 400, 600, 700
+    Palatino, PalatinoBold,       // Palatino Linotype 400, 700
+    Slab, SlabBold,               // Rockwell 400, 700
+    SansSemi,                     // Segoe UI 600
+};
+inline constexpr int kFonts = 14;
 
 // A glyph in the atlas. The box is in em, relative to the pen on the baseline.
 struct GlyphBox {
@@ -224,6 +207,12 @@ public:
     void begin(Glyphs& glyphs, float scale, float dist);
     void setScale(float scale) { scale_ = scale; }
     float scale() const { return scale_; }
+    // The distance of the camera in pixels, for one that is not at 2600. It decides at
+    // which size letters are rasterized.
+    void setDist(float dist) { dist_ = dist; }
+
+    // In look units: the scale that begin() got is the one of all solids.
+    Solids solids;
 
     std::vector<Inst>      inst;
     std::vector<Light>     lights;
@@ -332,6 +321,11 @@ public:
     // Everything drawn after `from` stops following the camera.
     void pin(std::size_t from);
 
+    // Everything drawn after `from` lies in front of all solids, wherever it is. Call it
+    // last: nothing may sort, pin or lift these quads afterwards.
+    void overlay(std::size_t from);
+    static constexpr float kAbove = 10;   // what that adds to Inst::type
+
     template <class F> static void forEach(const std::string& s, F f)
     {
         for (std::size_t i = 0; i < s.size();)
@@ -339,11 +333,13 @@ public:
     }
     static char32_t decode(const std::string& s, std::size_t& i);
 
+    float          widthOf(Font f, float size, const std::string& s) const;
+    const Metrics& metrics() const { return *glyphs_; }
+
 private:
     void  glyph(Font f, char32_t ch, float size, V3 o, V3 ux, V3 uy, Col c);
     void  note(const std::string& s, float size);
     void  push(Inst i);
-    float widthOf(Font f, float size, const std::string& s) const;
 
     std::vector<std::pair<std::size_t, std::size_t>> raised_;
 

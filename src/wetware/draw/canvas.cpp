@@ -89,6 +89,7 @@ void Canvas::begin(Glyphs& glyphs, float scale, float dist)
     shocks.clear();
     trails.clear();
     raised_.clear();
+    solids.begin(scale);
     trailsBefore = kOnTop;
 }
 
@@ -350,6 +351,13 @@ void Canvas::trail(std::size_t from)
     // Also when nothing leaves one right now: the old ones are still fading.
     trailsBefore = std::min(trailsBefore, from);
     trails.insert(trails.end(), inst.begin() + static_cast<std::ptrdiff_t>(from), inst.end());
+}
+
+void Canvas::overlay(std::size_t from)
+{
+    for (std::size_t i = from; i < inst.size(); ++i)
+        if (inst[i].type < kAbove)
+            inst[i].type += kAbove;
 }
 
 void Canvas::sortByDepth(std::size_t from)

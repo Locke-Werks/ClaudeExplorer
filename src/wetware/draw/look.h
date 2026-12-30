@@ -141,8 +141,8 @@ private:
 // Everything that is drawn while it lives has this level.
 class AtLevel {
 public:
-    AtLevel(Canvas& g, float level) : g_(g), before_(g.level) { g.level = level; }
-    ~AtLevel() { g_.level = before_; }
+    AtLevel(Canvas& g, float level) : g_(g), before_(g.level) { g.level = g.solids.level = level; }
+    ~AtLevel() { g_.level = g_.solids.level = before_; }
     AtLevel(const AtLevel&)            = delete;
     AtLevel& operator=(const AtLevel&) = delete;
 
@@ -161,6 +161,8 @@ struct Look {
     void (*draw)(Frame& f);
     // Compiled pixel shader for the background, empty for the haze.
     std::span<const std::uint8_t> background;
+    // For a look with solids, see draw/kit.h.
+    LookShaders shaders = {};
 };
 
 // All of them, in the order of the menu. The first one is the default.

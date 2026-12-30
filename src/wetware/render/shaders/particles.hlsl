@@ -195,7 +195,11 @@ Vary vsParticle(uint which : FIRST, uint vid : SV_VertexID, uint iid : SV_Instan
         any((asuint(col) & 0x7f800000) == 0x7f800000))
         return o;
 
+#ifdef WET_SOLID
+    o.pos  = clipPos(s, depth);
+#else
     o.pos  = clipPos(s);
+#endif
     o.at   = at;
     o.size = float2(len, shown);
     o.col  = col;

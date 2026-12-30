@@ -19,6 +19,34 @@ extern const std::size_t   kChakraRegularSize;
 
 namespace {
 
+constexpr std::size_t kAlways = 3;   // Mono, Head and Body, loaded at the start
+
+// The fonts of the looks with solids, in the order of enum Font.
+struct Family {
+    int            weight;
+    const wchar_t* names[3];
+};
+constexpr Family kFamilies[] = {
+    {300, {L"Bahnschrift", L"Segoe UI Light", L"Segoe UI"}},
+    {400, {L"Bahnschrift", L"Segoe UI"}},
+    {600, {L"Bahnschrift", L"Segoe UI"}},
+    {400, {L"Gill Sans MT", L"Trebuchet MS", L"Segoe UI"}},
+    {600, {L"Gill Sans MT", L"Trebuchet MS", L"Segoe UI"}},
+    {700, {L"Gill Sans MT", L"Trebuchet MS", L"Segoe UI"}},
+    {400, {L"Palatino Linotype", L"Georgia"}},
+    {700, {L"Palatino Linotype", L"Georgia"}},
+    {400, {L"Rockwell", L"Georgia"}},
+    {700, {L"Rockwell", L"Georgia"}},
+    {600, {L"Segoe UI"}},
+};
+static_assert(std::size(kFamilies) == kFonts - kAlways);
+
+int weightOf(Font f)
+{
+    const auto i = static_cast<std::size_t>(f);
+    return i >= kAlways ? kFamilies[i - kAlways].weight : f == Font::Head ? 600 : 400;
+}
+
 // The one character that the font fallback is asked about.
 class OneCharacter final
     : public Microsoft::WRL::RuntimeClass<
@@ -142,20 +170,34 @@ bool FontSet::init()
             faces_[0] = systemFace(family);
     faces_[1] = bundledFace(kChakraSemiBold, kChakraSemiBoldSize);
     faces_[2] = bundledFace(kChakraRegular, kChakraRegularSize);
-    for (const Face& f : faces_)
-        if (!f)
+    for (std::size_t f = 0; f < kAlways; ++f)
+        if (!faces_[f])
             return false;
 
     if (GlyphSource m; lookUp(faces_[0].Get(), U'M', m) && m.advance > 0)
         cell_ = m.advance;
 
-    for (std::size_t f = 0; f < quick_.size(); ++f)
+    for (std::size_t f = 0; f < kAlways; ++f)
         for (char32_t c = 0; c < kQuick; ++c)
             quick_[f][c] = find(static_cast<Font>(f), c);
     return true;
 }
 
-FontSet::Face FontSet::systemFace(const wchar_t* family) const
+// The first family that is installed. Not every Windows has the ones of Office.
+void FontSet::load(std::size_t font) const
+{
+    const std::unique_lock lock(mutex_);   // others_ may grow
+    const Family&          of = kFamilies[font - kAlways];
+    for (const wchar_t* name : of.names)
+        if (name && !faces_[font])
+            faces_[font] = systemFace(name, of.weight);
+    if (!faces_[font])
+        faces_[font] = faces_[static_cast<std::size_t>(of.weight >= 600 ? Font::Head : Font::Body)];
+    for (char32_t c = 0; c < kQuick; ++c)
+        quick_[font][c] = find(static_cast<Font>(font), c);
+}
+
+FontSet::Face FontSet::systemFace(const wchar_t* family, int weight) const
 {
     ComPtr<IDWriteFontCollection> all;
     UINT32                        index  = 0;
@@ -168,7 +210,7 @@ FontSet::Face FontSet::systemFace(const wchar_t* family) const
     ComPtr<IDWriteFont>       font;
     Face                      face;
     if (FAILED(all->GetFontFamily(index, &found)) ||
-        FAILED(found->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+        FAILED(found->GetFirstMatchingFont(static_cast<DWRITE_FONT_WEIGHT>(weight), DWRITE_FONT_STRETCH_NORMAL,
                                            DWRITE_FONT_STYLE_NORMAL, &font)) ||
         FAILED(font->CreateFontFace(&face)))
         return nullptr;
@@ -199,7 +241,9 @@ FontSet::Face FontSet::bundledFace(const unsigned char* data, std::size_t size) 
 
 const GlyphSource& FontSet::source(Font f, char32_t c) const
 {
-    const auto font = std::min<std::size_t>(static_cast<std::size_t>(f), 2);
+    const auto font = std::min<std::size_t>(static_cast<std::size_t>(f), kFonts - 1);
+    if (font >= kAlways)
+        std::call_once(loaded_[font], [&] { load(font); });
     if (c < kQuick)
         return quick_[font][c];
 
@@ -271,7 +315,7 @@ bool FontSet::fallback(Font f, char32_t c, GlyphSource& out) const
     Face                face;
     if (FAILED(fallback_->MapCharacters(
             source.Get(), 0, source->size(), nullptr, f == Font::Mono ? L"Consolas" : L"Segoe UI",
-            f == Font::Head ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+            weightOf(f) >= 600 ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, &length, &font, &scale)) ||
         !font || FAILED(font->CreateFontFace(&face)))
         return false;

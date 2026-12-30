@@ -42,7 +42,7 @@ bool Atlas::init(ID3D11Device* device, ID3D11DeviceContext* context, std::shared
 {
     context_ = context;
     fonts_   = std::move(fonts);
-    quick_.assign(3 * kSizes.size() * kQuick, kUnknown);
+    quick_.assign(kFonts * kSizes.size() * kQuick, kUnknown);
 
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = desc.Height = kSize;

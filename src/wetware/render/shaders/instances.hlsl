@@ -46,6 +46,10 @@ Vary vsInst(uint first : FIRST, uint vid : SV_VertexID, uint iid : SV_InstanceID
     }
 
     int    type  = (int)(i.type + 0.5);
+#ifdef WET_SOLID
+    bool   above = type == 5 || type >= 10;   // Canvas::overlay
+    type -= type >= 10 ? 10 : 0;
+#endif
     float  z     = fog.y;     // in the scene, for fog and focus
     float  depth = dist;      // from the eye
     float  hw    = 0;
@@ -96,7 +100,11 @@ Vary vsInst(uint first : FIRST, uint vid : SV_VertexID, uint iid : SV_InstanceID
     o.prm  = i.prm;
     o.misc = float3(type, i.p0, i.p1);
     o.soft = float3(hw, dofAt(z), clamp(abs(z - fog.y) * fog.z, 0, 4));
+#ifdef WET_SOLID
+    o.pos  = above ? clipPosAbove(s) : clipPos(s, depth);
+#else
     o.pos  = clipPos(s);
+#endif
     return o;
 }
 
@@ -123,6 +131,12 @@ float4 psInst(Vary i) : SV_Target
 
     [branch] if (type == 0) {
         a = atlas.SampleBias(smpText, i.uv, i.soft.z - 0.6).r;
+#ifdef WET_SOLID
+        // Dark ink on light matter looks thinner than light on dark, since coverage is
+        // mixed in linear light.
+        if (hide > 0 && dot(rgb, float3(0.21, 0.72, 0.07)) < 0.2 * hide)
+            a = 1 - pow(saturate(1 - a), 2.4);
+#endif
     } else if (type == 1) {
         float2 p      = i.uv, h = i.prm.xy;
         bool   dashed = i.prm.z <= -1;

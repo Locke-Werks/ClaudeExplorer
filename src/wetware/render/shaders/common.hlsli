@@ -188,6 +188,16 @@ float2 onScreen(float3 v) { return v.xy * sizeAt(v.z) + rot.zw; }
 
 float4 clipPos(float2 s) { return float4(s.x / view.x * 2, -s.y / view.y * 2, 0.5, 1); }
 
+// The same with a place in the depth buffer of the solids, a little nearer than the
+// surface it lies on. Nothing nearer to the eye than the solids can be is drawn.
+float4 clipPos(float2 s, float depth)
+{
+    return float4(s.x / view.x * 2, -s.y / view.y * 2, saturate(dist * 0.08 / max(depth, 1) * 1.0012),
+                  depth > dist * 0.08 ? 1 : -1);
+}
+// In front of all solids.
+float4 clipPosAbove(float2 s) { return float4(s.x / view.x * 2, -s.y / view.y * 2, 1, 1); }
+
 // ---------------------------------------------------------------- shocks
 
 // How far the fronts of Canvas::shocks push what is at q in the scene.

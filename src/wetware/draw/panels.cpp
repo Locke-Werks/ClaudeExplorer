@@ -230,8 +230,9 @@ void panel(Frame& f, const Drawable& d, V3 centre, V3 ux, V3 uy, const PanelInk&
     g.busy = false;
 }
 
-void stream(Frame& f, Col tool, Col text)
+void stream(Frame& f, Col tool, Col text, bool inked)
 {
+    const auto lit = [inked](Col c, float k) { return inked ? Col{c.r * k, c.g * k, c.b * k, c.a * k} : c * k; };
     constexpr int   kRows = 9;
     constexpr float kSize = 17, kLine = 22, kWho = 260, kTool = 210;
 
@@ -261,16 +262,19 @@ void stream(Frame& f, Col tool, Col text)
         float light = std::pow(1 - k / static_cast<float>(kRows), 1.3f) * (1 + .6f * std::exp(-age * 5));
         if (k == 0)
             light *= sat((age - .05f) / .05f);
+        // Ink cannot cover more than all.
+        if (inked)
+            light = std::min(light, 1.f);
         // The last minute of its hour.
         light *= std::clamp((3'600'000 - (f.now - c.atMs)) / 60'000.f, 0.f, 1.f);
         // The older lines are dark at the end already, so they lose less than the rest.
         const AtLevel level(g, std::max(callLevel(f, -1, age), std::sqrt(f.quiet)));
 
         const V3 o = at + kY * (k == 0 ? 0 : (k - slide) * kLine);
-        g.text(Font::Mono, kSize, o, kX, kY, text * (.55f * light), c.who, kWho);
-        g.text(Font::Mono, kSize, o + kX * (kWho + kSize), kX, kY, tool * light, c.tool, kTool);
+        g.text(Font::Mono, kSize, o, kX, kY, lit(text, .55f * light), c.who, kWho);
+        g.text(Font::Mono, kSize, o + kX * (kWho + kSize), kX, kY, lit(tool, light), c.tool, kTool);
         const float x = kWho + kTool + 10 + kSize * 2;
-        g.text(Font::Mono, kSize, o + kX * x, kX, kY, text * light, c.text, maxW - x,
+        g.text(Font::Mono, kSize, o + kX * x, kX, kY, lit(text, light), c.text, maxW - x,
                age / .28f);
         ++k;
     }

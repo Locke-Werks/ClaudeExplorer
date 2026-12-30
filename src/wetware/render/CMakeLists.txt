@@ -18,9 +18,11 @@ endforeach()
 wet_library(wet_render
     SOURCES
         atlas.cpp
+        card.cpp
         fonts.cpp
         png.cpp
         renderer.cpp
+        solid_pass.cpp
         ${_fonts}
     LINK
         wet_scene
@@ -47,3 +49,14 @@ wet_compile_shader(wet_render "${_dir}/passes.hlsl"    psTrailOld ps_5_0 kPsTrai
 wet_compile_shader(wet_render "${_dir}/passes.hlsl"    psAdd      ps_5_0 kPsAdd)
 wet_compile_shader(wet_render "${_dir}/passes.hlsl"    psDim      ps_5_0 kPsDim)
 wet_compile_shader(wet_render "${_dir}/final.hlsl"     psFinal    ps_5_0 kPsFinal)
+
+# For looks with solids. The others keep the shaders above, which know nothing of depth.
+wet_compile_shader(wet_render "${_dir}/instances.hlsl" vsInst     vs_5_0 kVsInstDeep     DEFINES WET_SOLID)
+wet_compile_shader(wet_render "${_dir}/instances.hlsl" psInst     ps_5_0 kPsInstDeep     DEFINES WET_SOLID)
+wet_compile_shader(wet_render "${_dir}/particles.hlsl" vsParticle vs_5_0 kVsParticleDeep DEFINES WET_SOLID)
+foreach(_name Solid Shadow)
+    wet_compile_shader(wet_render "${_dir}/solid.hlsl" vs${_name} vs_5_0 kVs${_name} INCLUDE "${_dir}/plain")
+endforeach()
+foreach(_name Prepass Ao AoBlur Solid Glass Resolve)
+    wet_compile_shader(wet_render "${_dir}/solid.hlsl" ps${_name} ps_5_0 kPs${_name} INCLUDE "${_dir}/plain")
+endforeach()

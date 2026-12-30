@@ -1,7 +1,9 @@
 #include "render/renderer.h"
 
 #include "render/atlas.h"
+#include "render/card.h"
 #include "render/fonts.h"
+#include "render/solid_pass.h"
 
 #include <windows.h>
 
@@ -22,6 +24,7 @@
 #include "kPsFinal.h"
 #include "kPsHaze.h"
 #include "kPsInst.h"
+#include "kPsInstDeep.h"
 #include "kPsParticle.h"
 #include "kPsShafts.h"
 #include "kPsTrailOld.h"
@@ -29,7 +32,9 @@
 #include "kPsUpAdd.h"
 #include "kVsFull.h"
 #include "kVsInst.h"
+#include "kVsInstDeep.h"
 #include "kVsParticle.h"
+#include "kVsParticleDeep.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -51,9 +56,6 @@ constexpr std::size_t kUsualInstances = 16'000;
 // Shaders of a slow driver take a while, but one that hangs must not keep the
 // program from ending.
 constexpr ULONGLONG kWarmUpMostMs = 3000;
-
-// Targets that no picture has used for so many frames are given back.
-constexpr std::uint64_t kKeepFrames = 600;
 
 struct F4 {
     float x = 0, y = 0, z = 0, w = 0;
@@ -120,13 +122,6 @@ struct EmitterData {
 };
 static_assert(sizeof(EmitterData) == 240);
 
-struct Target {
-    ComPtr<ID3D11Texture2D>          texture;
-    ComPtr<ID3D11ShaderResourceView> view;
-    ComPtr<ID3D11RenderTargetView>   rtv;
-    int                              w = 0, h = 0;
-};
-
 // All targets of one picture size. Monitors of the same size share them.
 struct Sized {
     int                             w = 0, h = 0;
@@ -148,16 +143,9 @@ struct Trails {
     bool          placed = false;
 };
 
-// A buffer that is written once per frame and grows.
-struct Stream {
-    ComPtr<ID3D11Buffer>             buffer;
-    ComPtr<ID3D11ShaderResourceView> view;
-    std::size_t                      room = 0;
-};
-
 struct DrawCall {
-    enum class Kind { Shapes, Particles, Trails } kind = Kind::Shapes;
-    UINT                                          first = 0, count = 0;
+    enum class Kind { Shapes, Particles, Trails, Glass } kind = Kind::Shapes;
+    UINT                                                 first = 0, count = 0;
 };
 
 float finite(float v, float otherwise) { return std::isfinite(v) ? v : otherwise; }
@@ -184,18 +172,12 @@ V3 onScreen(const Constants& k, V3 p)
     return {v.x * s + k.ox, v.y * s + k.oy, s};
 }
 
-bool isDeviceError(HRESULT hr)
-{
-    return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
-           hr == DXGI_ERROR_DEVICE_HUNG || hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
-}
-
 // ------------------------------------------------------------------- timing
 
 // Time stamps around the passes, read some frames later without waiting.
 class Timer {
 public:
-    enum Mark { Start, Background, Trail, Shapes, Bloom, Shafts, Free, Final, kMarks };
+    enum Mark { Start, Background, Trail, Solid, Shapes, Bloom, Shafts, Free, Final, kMarks };
 
     bool init(ID3D11Device* device)
     {
@@ -261,11 +243,12 @@ public:
             result_ = {ms(Start, Shafts) + ms(Free, Final),
                        ms(Start, Background),
                        ms(Background, Trail),
-                       ms(Trail, Shapes),
+                       ms(Solid, Shapes),
                        ms(Shapes, Bloom),
                        ms(Bloom, Shafts),
                        ms(Free, Final),
-                       ms(Shafts, Free)};
+                       ms(Shafts, Free),
+                       ms(Trail, Solid)};
             // Nobody has to ask for them.
             if (unread_.size() == kMostUnread)
                 unread_.pop_front();
@@ -304,7 +287,7 @@ private:
 
 // ----------------------------------------------------------------- renderer
 
-class RendererD3D11 final : public Renderer {
+class RendererD3D11 final : public Renderer, private Card {
 public:
     bool init(std::shared_ptr<FontSet> fonts, IDXGIAdapter* adapter, Kind kind, bool debug);
 
@@ -332,41 +315,27 @@ public:
     std::uint64_t videoMemory() const override;
 
 private:
-    bool ok(HRESULT hr);
     bool draw(const Picture& p, const Output& o, ID3D11RenderTargetView* target);
 
     // The finest step costs as much as all others together, and goes first.
     std::size_t firstBloom() const { return detail_ == Detail::SmallBloom ? 1 : 0; }
 
-    bool    makeTarget(Target& t, int w, int h, DXGI_FORMAT format);
     Sized*  sizedFor(int w, int h);
     Trails* trailsFor(const Picture& p);
-    bool    makeRoom(Stream& s, std::size_t count, UINT stride, UINT bind);
-    bool    map(ID3D11Buffer* buffer, D3D11_MAPPED_SUBRESOURCE& to);
-    bool    write(ID3D11Buffer* buffer, const void* data, std::size_t bytes);
 
     void fillConstants(const Picture& p, const Output& o, ID3D11RenderTargetView* target);
     void planDraws(const Picture& p, std::size_t shapes, Trails* trails);
     bool uploadDraws(const Picture& p, std::size_t shapes, std::size_t trailing);
 
-    ID3D11PixelShader* backgroundFor(std::span<const std::uint8_t> code);
+    void drawShapes(UINT call, const DrawCall& d, bool deep);
 
-    void full(const Target& to, ID3D11PixelShader* ps, ID3D11ShaderResourceView* a = nullptr,
-              ID3D11ShaderResourceView* b = nullptr);
-    void full(ID3D11RenderTargetView* to, int w, int h, ID3D11PixelShader* ps,
-              ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b,
-              ID3D11ShaderResourceView* c = nullptr);
-    void setTarget(ID3D11RenderTargetView* to, int w, int h);
-    void drawShapes(UINT call, const DrawCall& d);
+    ComPtr<IDXGIAdapter3> adapter_;
+    Atlas                 atlas_;
+    Timer                 timer_;
+    SolidPass             solids_{*this};
 
-    ComPtr<ID3D11Device>        device_;
-    ComPtr<ID3D11DeviceContext> context_;
-    ComPtr<IDXGIAdapter3>       adapter_;
-    Atlas                       atlas_;
-    Timer                       timer_;
-
-    ComPtr<ID3D11VertexShader> vsFull_, vsInst_, vsParticle_;
-    ComPtr<ID3D11PixelShader>  psHaze_, psInst_, psParticle_, psDown_, psUp_, psUpAdd_, psShafts_,
+    ComPtr<ID3D11VertexShader> vsInst_, vsParticle_, vsInstDeep_, vsParticleDeep_;
+    ComPtr<ID3D11PixelShader>  psHaze_, psInst_, psInstDeep_, psParticle_, psDown_, psUp_, psUpAdd_, psShafts_,
         psTrailOld_, psAdd_, psDim_, psFinal_;
     ComPtr<ID3D11InputLayout>     layoutInst_, layoutParticle_;
     ComPtr<ID3D11BlendState>      over_, add_, most_;
@@ -375,12 +344,6 @@ private:
     ComPtr<ID3D11Buffer>          constants_, passFull_, passHalf_;
 
     Stream instances_, emitters_, firsts_;
-
-    struct Background {
-        std::array<std::uint8_t, 16> hash{};
-        ComPtr<ID3D11PixelShader>    shader;   // null when the device refused it
-    };
-    std::vector<Background> backgrounds_;
 
     std::vector<std::unique_ptr<Sized>>  sized_;
     std::vector<std::unique_ptr<Trails>> trails_;
@@ -392,20 +355,8 @@ private:
     std::vector<UINT>        firstOf_;
     std::vector<std::size_t> order_;
 
-    std::uint64_t frame_  = 0;
-    double        mapMs_  = 0;
-    Detail       detail_ = Detail::Full;
-    bool          lost_   = false;
+    Detail detail_ = Detail::Full;
 };
-
-// Anything that fails here fails again in the next frame, so the owner has to start
-// over, whether the card is gone or out of memory.
-bool RendererD3D11::ok(HRESULT hr)
-{
-    if (FAILED(hr))
-        lost_ = true;
-    return SUCCEEDED(hr);
-}
 
 bool RendererD3D11::init(std::shared_ptr<FontSet> fonts, IDXGIAdapter* adapter, Kind kind,
                          bool debug)
@@ -442,6 +393,8 @@ bool RendererD3D11::init(std::shared_ptr<FontSet> fonts, IDXGIAdapter* adapter, 
         return SUCCEEDED(device_->CreatePixelShader(code, sizeof code, nullptr, &out));
     };
     if (!vs(kVsFull, vsFull_) || !vs(kVsInst, vsInst_) || !vs(kVsParticle, vsParticle_) ||
+        !vs(kVsInstDeep, vsInstDeep_) || !vs(kVsParticleDeep, vsParticleDeep_) ||
+        !ps(kPsInstDeep, psInstDeep_) ||
         !ps(kPsHaze, psHaze_) || !ps(kPsInst, psInst_) || !ps(kPsParticle, psParticle_) ||
         !ps(kPsDown, psDown_) || !ps(kPsUp, psUp_) || !ps(kPsUpAdd, psUpAdd_) ||
         !ps(kPsShafts, psShafts_) || !ps(kPsTrailOld, psTrailOld_) || !ps(kPsAdd, psAdd_) ||
@@ -499,18 +452,6 @@ bool RendererD3D11::init(std::shared_ptr<FontSet> fonts, IDXGIAdapter* adapter, 
 }
 
 // ----------------------------------------------------------------- resources
-
-bool RendererD3D11::makeTarget(Target& t, int w, int h, DXGI_FORMAT format)
-{
-    t                        = {};
-    t.w                      = std::max(w, 1);
-    t.h                      = std::max(h, 1);
-    const CD3D11_TEXTURE2D_DESC desc(format, static_cast<UINT>(t.w), static_cast<UINT>(t.h), 1, 1,
-                                     D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-    return ok(device_->CreateTexture2D(&desc, nullptr, &t.texture)) &&
-           ok(device_->CreateShaderResourceView(t.texture.Get(), nullptr, &t.view)) &&
-           ok(device_->CreateRenderTargetView(t.texture.Get(), nullptr, &t.rtv));
-}
 
 Sized* RendererD3D11::sizedFor(int w, int h)
 {
@@ -590,66 +531,6 @@ Trails* RendererD3D11::trailsFor(const Picture& p)
     }
     t->used = frame_;
     return t;
-}
-
-// `stride` above 0 makes a structured buffer with a view.
-bool RendererD3D11::makeRoom(Stream& s, std::size_t count, UINT stride, UINT bind)
-{
-    if (s.buffer && s.room >= count)
-        return true;
-    s      = {};
-    s.room = std::max<std::size_t>(count + count / 2, 256);
-
-    const bool structured = bind == D3D11_BIND_SHADER_RESOURCE;
-    const CD3D11_BUFFER_DESC desc(static_cast<UINT>(s.room * stride), bind, D3D11_USAGE_DYNAMIC,
-                                  D3D11_CPU_ACCESS_WRITE,
-                                  structured ? D3D11_RESOURCE_MISC_BUFFER_STRUCTURED : 0,
-                                  structured ? stride : 0);
-    if (!ok(device_->CreateBuffer(&desc, nullptr, &s.buffer)))
-        return false;
-    return !structured || ok(device_->CreateShaderResourceView(s.buffer.Get(), nullptr, &s.view));
-}
-
-// Discard should never wait, but a driver that is out of memory to hand out does.
-bool RendererD3D11::map(ID3D11Buffer* buffer, D3D11_MAPPED_SUBRESOURCE& to)
-{
-    LARGE_INTEGER from, until, rate;
-    QueryPerformanceFrequency(&rate);
-    QueryPerformanceCounter(&from);
-    const HRESULT hr = context_->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &to);
-    QueryPerformanceCounter(&until);
-    mapMs_ += 1000. * static_cast<double>(until.QuadPart - from.QuadPart) /
-              static_cast<double>(rate.QuadPart);
-    return ok(hr);
-}
-
-bool RendererD3D11::write(ID3D11Buffer* buffer, const void* data, std::size_t bytes)
-{
-    D3D11_MAPPED_SUBRESOURCE to{};
-    if (!map(buffer, to))
-        return false;
-    std::memcpy(to.pData, data, bytes);
-    context_->Unmap(buffer, 0);
-    return true;
-}
-
-// Compiled shaders carry a hash of themselves after the four letters of their mark.
-ID3D11PixelShader* RendererD3D11::backgroundFor(std::span<const std::uint8_t> code)
-{
-    if (code.size() < 32)
-        return psHaze_.Get();
-
-    Background b;
-    std::copy_n(code.begin() + 4, b.hash.size(), b.hash.begin());
-    for (const Background& known : backgrounds_)
-        if (known.hash == b.hash)
-            return known.shader ? known.shader.Get() : psHaze_.Get();
-
-    const HRESULT hr = device_->CreatePixelShader(code.data(), code.size(), nullptr, &b.shader);
-    if (isDeviceError(hr))
-        lost_ = true;
-    backgrounds_.push_back(b);
-    return b.shader ? backgrounds_.back().shader.Get() : psHaze_.Get();
 }
 
 // ----------------------------------------------------------------- one frame
@@ -813,6 +694,17 @@ void RendererD3D11::planDraws(const Picture& p, std::size_t shapes, Trails* trai
         }
     };
 
+    // Glass is seen through, so it comes after what is behind it.
+    bool              glass   = g.solids.any();
+    const std::size_t glassAt = g.solids.glassAt == Solids::kNoGlass ? 0 : std::min(g.solids.glassAt, shapes);
+    const auto        glassUpTo = [&](std::size_t next) {
+        if (glass && glassAt <= next) {
+            shapesUpTo(glassAt);
+            draws_.push_back({DrawCall::Kind::Glass, 0, 1});
+            glass = false;
+        }
+    };
+
     int room = Canvas::kMostParticles;
     for (const std::size_t i : order_) {
         const Canvas::Burst& b      = g.bursts[i];
@@ -822,12 +714,14 @@ void RendererD3D11::planDraws(const Picture& p, std::size_t shapes, Trails* trai
             continue;
         room -= count;
         oldTrails(before);
+        glassUpTo(before);
         shapesUpTo(before);
         const UINT step = k_.particleStep;
         draws_.push_back({DrawCall::Kind::Particles, static_cast<UINT>(i),
                           (static_cast<UINT>(count) + step - 1) / step});
     }
     oldTrails(shapes);
+    glassUpTo(shapes);
     shapesUpTo(shapes);
 }
 
@@ -903,41 +797,15 @@ bool RendererD3D11::uploadDraws(const Picture& p, std::size_t shapes, std::size_
            write(firsts_.buffer.Get(), firstOf_.data(), firstOf_.size() * sizeof(UINT));
 }
 
-void RendererD3D11::setTarget(ID3D11RenderTargetView* to, int w, int h)
-{
-    const D3D11_VIEWPORT port{0, 0, static_cast<float>(w), static_cast<float>(h), 0, 1};
-    context_->OMSetRenderTargets(1, &to, nullptr);
-    context_->RSSetViewports(1, &port);
-}
-
-void RendererD3D11::full(ID3D11RenderTargetView* to, int w, int h, ID3D11PixelShader* ps,
-                         ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b,
-                         ID3D11ShaderResourceView* c)
-{
-    // What was read last is often what is written now.
-    ID3D11ShaderResourceView* const none[3] = {};
-    ID3D11ShaderResourceView* const views[] = {a, b, c};
-    context_->PSSetShaderResources(2, 3, none);
-    setTarget(to, w, h);
-    context_->PSSetShaderResources(2, 3, views);
-    context_->IASetInputLayout(nullptr);
-    context_->VSSetShader(vsFull_.Get(), nullptr, 0);
-    context_->PSSetShader(ps, nullptr, 0);
-    context_->Draw(3, 0);
-}
-
-void RendererD3D11::full(const Target& to, ID3D11PixelShader* ps, ID3D11ShaderResourceView* a,
-                         ID3D11ShaderResourceView* b)
-{
-    full(to.rtv.Get(), to.w, to.h, ps, a, b);
-}
-
-void RendererD3D11::drawShapes(UINT call, const DrawCall& d)
+void RendererD3D11::drawShapes(UINT call, const DrawCall& d, bool deep)
 {
     const bool shapes = d.kind == DrawCall::Kind::Shapes;
     context_->IASetInputLayout(shapes ? layoutInst_.Get() : layoutParticle_.Get());
-    context_->VSSetShader(shapes ? vsInst_.Get() : vsParticle_.Get(), nullptr, 0);
-    context_->PSSetShader(shapes ? psInst_.Get() : psParticle_.Get(), nullptr, 0);
+    if (deep)
+        context_->VSSetShader(shapes ? vsInstDeep_.Get() : vsParticleDeep_.Get(), nullptr, 0);
+    else
+        context_->VSSetShader(shapes ? vsInst_.Get() : vsParticle_.Get(), nullptr, 0);
+    context_->PSSetShader(!shapes ? psParticle_.Get() : deep ? psInstDeep_.Get() : psInst_.Get(), nullptr, 0);
     context_->DrawInstanced(6, d.count, 0, call);
 }
 
@@ -953,6 +821,9 @@ void RendererD3D11::render(const Picture& p, const Output& o, ID3D11RenderTarget
 bool RendererD3D11::draw(const Picture& p, const Output& o, ID3D11RenderTargetView* target)
 {
     mapMs_ = 0;
+    solids_.tidy();
+    const bool deep  = p.canvas.solids.used();   // letters know depth, and the look gets its numbers
+    const bool solid = deep && p.canvas.solids.any();
     ID3D11DeviceContext* const c = context_.Get();
     Sized* const               s = sizedFor(p.width, p.height);
     if (!s)
@@ -964,7 +835,8 @@ bool RendererD3D11::draw(const Picture& p, const Output& o, ID3D11RenderTargetVi
     const std::size_t shapes   = std::min(p.canvas.inst.size(), kMostInstances);
     const std::size_t trailing = trails ? std::min(p.canvas.trails.size(), kMostInstances) : 0;
     fillConstants(p, o, target);
-    planDraws(p, shapes, trails);
+    // Old trails lie behind all solids.
+    planDraws(p, shapes, solid ? nullptr : trails);
     if (!uploadDraws(p, shapes, trailing) || !write(constants_.Get(), &k_, sizeof k_))
         return false;
 
@@ -1002,9 +874,12 @@ bool RendererD3D11::draw(const Picture& p, const Output& o, ID3D11RenderTargetVi
     c->PSSetShaderResources(1, 1, &letters);
 
     timer_.begin(c);
+    if (deep && !solids_.prepare(p, detail_))
+        return false;
 
     // ---- background
-    ID3D11PixelShader* const look = backgroundFor(p.background);
+    ID3D11PixelShader* const own  = pixelShader(p.background);
+    ID3D11PixelShader* const look = own ? own : psHaze_.Get();
     if (divisor == 1) {
         full(s->scene, look);
     } else {
@@ -1027,18 +902,36 @@ bool RendererD3D11::draw(const Picture& p, const Output& o, ID3D11RenderTargetVi
     }
     timer_.mark(c, Timer::Trail);
 
+    // ---- solids
+    if (solid) {
+        if (trails) {
+            c->OMSetBlendState(add_.Get(), nullptr, ~0u);
+            full(s->scene, psAdd_.Get(), trails->now.view.Get());
+        }
+        if (!solids_.shadows(p, vertices))
+            return false;
+        solids_.occlusion();
+        solids_.opaque(p, s->scene, psAdd_.Get());
+    } else {
+        setTarget(s->scene.rtv.Get(), s->scene.w, s->scene.h);
+        c->OMSetBlendState(over_.Get(), nullptr, ~0u);
+    }
+    timer_.mark(c, Timer::Solid);
+
     // ---- shapes
-    setTarget(s->scene.rtv.Get(), s->scene.w, s->scene.h);
-    c->OMSetBlendState(over_.Get(), nullptr, ~0u);
     for (std::size_t i = 0; i < draws_.size(); ++i) {
-        if (draws_[i].kind == DrawCall::Kind::Trails) {
+        if (draws_[i].kind == DrawCall::Kind::Glass) {
+            solids_.glass(p);
+        } else if (draws_[i].kind == DrawCall::Kind::Trails) {
             c->OMSetBlendState(add_.Get(), nullptr, ~0u);
             full(s->scene, psAdd_.Get(), trails->now.view.Get());
             c->OMSetBlendState(over_.Get(), nullptr, ~0u);
         } else {
-            drawShapes(static_cast<UINT>(i), draws_[i]);
+            drawShapes(static_cast<UINT>(i), draws_[i], deep);
         }
     }
+    if (solid)
+        solids_.resolve(s->scene);
     if (trailing > 0) {
         ID3D11ShaderResourceView* const none = nullptr;
         c->PSSetShaderResources(2, 1, &none);
@@ -1047,7 +940,7 @@ bool RendererD3D11::draw(const Picture& p, const Output& o, ID3D11RenderTargetVi
         c->PSSetConstantBuffers(1, 1, passHalf_.GetAddressOf());
         c->OMSetBlendState(most_.Get(), nullptr, ~0u);
         drawShapes(static_cast<UINT>(draws_.size()),
-                   {DrawCall::Kind::Shapes, 0, static_cast<UINT>(trailing)});
+                   {DrawCall::Kind::Shapes, 0, static_cast<UINT>(trailing)}, deep);
         c->VSSetConstantBuffers(1, 1, passFull_.GetAddressOf());
         c->PSSetConstantBuffers(1, 1, passFull_.GetAddressOf());
     }
@@ -1091,6 +984,8 @@ bool RendererD3D11::draw(const Picture& p, const Output& o, ID3D11RenderTargetVi
     c->PSSetShaderResources(0, 6, none);
     c->VSSetShaderResources(0, 6, none);
     c->OMSetRenderTargets(1, &noTarget, nullptr);
+    if (deep)
+        solids_.end();
     return true;
 }
 

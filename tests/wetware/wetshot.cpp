@@ -351,6 +351,10 @@ int wmain(int argc, wchar_t** argv)
     const auto fonts = Fonts::load();
     if (!fonts)
         return 1;
+    // One at a time on the graphics card, or they measure each other. It ends with us.
+    if (o.gpu)
+        if (const HANDLE card = CreateMutexW(nullptr, FALSE, L"Local\\wetshot-card"))
+            WaitForSingleObject(card, INFINITE);
     const auto renderer = Renderer::create(
         fonts, nullptr, o.gpu ? Renderer::Kind::Hardware : Renderer::Kind::Software);
     if (!renderer) {
@@ -394,7 +398,7 @@ int wmain(int argc, wchar_t** argv)
             stage.setScene(live->last());
             if (stage.draw(g, renderer->beginGlyphs(), now, t, shown)) {
                 const Picture p{g, shown.style, shown.look->background, t, o.W, o.H, 0,
-                                static_cast<float>(t - was)};
+                                static_cast<float>(t - was), shown.look->shaders};
                 if (!renderer->renderToPixels(p, pixels) ||
                     (t >= i * o.step && !writePng(numbered(o.out, i++), o.W, o.H, pixels))) {
                     std::fprintf(stderr, "cannot make the picture\n");
@@ -421,7 +425,7 @@ int wmain(int argc, wchar_t** argv)
                           std::chrono::steady_clock::now() - start)
                           .count());
         const Picture p{g, shown.style, shown.look->background, t, o.W, o.H, 0,
-                        i ? static_cast<float>(o.step) : 0.f};
+                        i ? static_cast<float>(o.step) : 0.f, shown.look->shaders};
         if (!renderer->renderToPixels(p, pixels)) {
             std::fprintf(stderr, "rendering failed\n");
             return 1;
