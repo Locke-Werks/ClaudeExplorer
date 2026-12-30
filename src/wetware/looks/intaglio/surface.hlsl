@@ -162,12 +162,13 @@ void clay(inout Surf s, In i, int kind)
         }
     }
 
-    float  words = lane >= 0 ? smoothstep(l.c.z + 90, l.c.z + 260, p.x) : 0;
+    // The same line for all lanes, or the clay would have a step where two of them meet.
+    float  words = lane >= 0 ? smoothstep(data[7].w - 270, data[7].w - 50, p.x) : 0;
     float  damp  = n3(float3(p * 0.006, 2 + time * 0.02));
     float3 wet   = lerp(float3(0.040, 0.030, 0.023), float3(0.066, 0.050, 0.038), damp);
     float3 col   = lerp(wet, float3(0.082, 0.077, 0.073), dry);
-    // Fresh clay under the words is a little darker still.
-    col *= lerp(1, 0.72, words);
+    // Fresh clay under the words is much darker still, or the smallest of them drown in it.
+    col *= lerp(1, 0.17, words);
     // Pressed clay is wetter and darker in its depth, pale on what stands up.
     float raised = saturate((h0 + 7) / 15);
     col *= lerp(0.45, 5.0, raised * raised * raised);
@@ -179,7 +180,7 @@ void clay(inout Surf s, In i, int kind)
     if (open > 0) {
         float in_ = furrow(d, wide, open).x;
         col   = lerp(col, float3(0.012, 0.010, 0.009), in_);
-        rough = lerp(rough, 0.62, in_);   // flat, so a wet shine would lie on all of it at once
+        rough = lerp(rough, 0.80, in_);  // flat, so a wet shine would lie on all of it at once
         shade = lerp(shade, 1, in_ * 0.5);
     }
     float lit_ = pool * lv;
@@ -187,13 +188,15 @@ void clay(inout Surf s, In i, int kind)
     s.color = col * lit_ * lerp(0.34, 1, shade);
     s.metal = 0;
     s.rough = lerp(0.85, rough, saturate(lit_ * 1.3));
-    s.ao    = lerp(0.35, 1, pool) * lerp(0.5, 1, shade) * lv;
+    s.ao    = lerp(0.35, 1, pool) * lerp(0.5, 1, shade) * lv * lerp(1, 0.28, words);
+    if (open > 0)
+        s.ao *= lerp(1, 0.4, furrow(d, wide, open).x);   // deep, and it has words on it
     // Clay under a red-hot seal glows a little by itself, also beyond the lane.
     for (int j = max(lane - 1, 0); j <= min(lane + 1, lanes() - 1); j++) {
         float4 a = data[kLanesAt + j * kLaneSize], c = data[kLanesAt + j * kLaneSize + 2];
         [branch] if (c.w > 0) {
             float2 off = abs(p - float2(c.z, (a.x + a.y) * 0.5)) - float2(c.y * 0.5, (a.x - a.y) * 0.5 - 6);
-            s.light += float3(0.8, 0.012, 0.003) * (c.w * exp(-length(max(off, 0)) / (c.y * 0.45)));
+            s.light += float3(0.8, 0.012, 0.003) * (c.w * (1 - 0.9 * words) * exp(-length(max(off, 0)) / (c.y * 0.45)));
         }
     }
 }

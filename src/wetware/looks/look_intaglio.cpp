@@ -308,7 +308,7 @@ public:
         camera(f, rest_.D, {46 * m * wave(f.t, 34, .5f), 0, 26 * m * wave(f.t, 34, 2.4f)}, kYaw + .025f * wave(f.t, 34),
                kPitch + .022f * wave(f.t, 34, 1.4f));
         f.style.vignette   = .45f;
-        f.style.bloom      = .09f;
+        f.style.bloom      = .024f; // more of it, and the words light up the clay between their letters
         f.style.aberration = 0;
     }
 
@@ -440,7 +440,7 @@ private:
                      .034f - .014f * smooth(90, 260, lanes_.empty() ? 0 : lanes_.front().place->v[kBand])});
         for (const Vec4& v : rest_.maps())
             d.push_back(v);
-        d.push_back({low_.x, low_.z, .30f, 0});
+        d.push_back({low_.x, low_.z, .30f, text_});
         d.push_back({(260 + 70 * wave(f_.t, 38)) * m, (-20 + 50 * wave(f_.t, 38, 1.2f)) * m, 1260 * m, 1250 * m});
         d.push_back({-560 * m, 520 * m, rest_.zAt(-700 * m, -f_.H / 2 + 250 * f_.layout.ui / f_.layout.scale), 170});
 
@@ -656,9 +656,11 @@ private:
         const float p = l.there, dim = 1 - .28f * l.idle - .15f * l.lifted;
         const float lit  = f_.panelLevel(l.session);
         const Col   dark = read(ink(.90f * dim, .84f * dim, .73f * dim, p), lit);
-        const Col   mid  = read(ink(.60f * dim, .54f * dim, .46f * dim, p), lit, 1.2f);
+        const Col   mid  = read(ink(.74f * dim, .67f * dim, .57f * dim, p), lit, 1.2f);
         const Col   head = read(ink(.90f * dim, .84f * dim, .73f * dim, p), f_.level(l.session));
-        const Col   red  = ink(1.f, .10f, .05f, p), orange = ink(1.f, .42f, .08f, p);
+        // As light as red can be and still be red: it is read, not only seen.
+        const Col   red    = ink(1.7f, .25f, .19f, p);
+        const Col   orange = read(ink(1.25f, .56f, .11f, p), f_.level(l.session), 1.2f);
         const bool  asks = s.state == State::NeedsYou;
         const float row  = v[kRow], step = row * kStep;
         const float top  = l.place->y - l.place->hh;
@@ -824,14 +826,14 @@ private:
             s_.cylinder(o, b, r * .45f * there, 10.5f * scale, 2 * scale * there,
                         {.color = Col{.55f, .50f, .42f, 1} * lit, .rough = .3f, .metal = 1, .kind = 4, .shadow = false});
             g_.busy = live && l.s->state == State::Working && holds;
-            const Col c = live ? read(ink(.60f, .54f, .46f, there), agentLevel(f_, i), 1.2f)
-                               : read(ink(.36f, .32f, .27f, .8f * there), agentLevel(f_, i), 2.6f);
+            const Col c = live ? read(ink(.80f, .73f, .62f, there), agentLevel(f_, i), 1.2f)
+                               : read(ink(.60f, .54f, .46f, there), agentLevel(f_, i), 2.6f);
             say(Font::Mono, size, 0, p->y + size * .3f, c, joined(a.type, "  ", a.task), roomAt(p->y), 1, holds && !a.life.goneMs);
             g_.busy = false;
         }
         if (hidden > 0 && v[kCounts] >= .5f) {
             const AtLevel level(g_, f_.panelLevel(l.session));
-            say(Font::Mono, size, 0, last + size * .3f, ink(.60f, .54f, .46f, l.there), moreText(hidden), 200, 1, holds);
+            say(Font::Mono, size, 0, last + size * .3f, ink(.80f, .73f, .62f, l.there), moreText(hidden), 200, 1, holds);
         }
     }
 
@@ -1046,7 +1048,7 @@ private:
         const std::vector<Text>& lines = w.lines;
         for (std::size_t i = 0; i < lines.size(); ++i) {
             const float drop = size * (.34f + 1.12f * (static_cast<float>(i) - static_cast<float>(lines.size() - 1) / 2));
-            const Col   color = ink(.93f, .88f, .78f, shown);
+            const Col   color = ink(1.10f, 1.04f, .92f, shown);
             const auto  lay   = [&](float pen, float adv, Canvas::Pen& c) {
                 const float s = s0 + pen + adv / 2;
                 if (s > head - 32 * m)

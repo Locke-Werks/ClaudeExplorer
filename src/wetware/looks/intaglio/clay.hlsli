@@ -3,7 +3,7 @@
 //   0        lanes, 1 / lanes in baked1, level outside of the lanes, scale of the cracks
 //   1 - 3    from a place on the slab (x, z, 1) to the place in baked0: three rows
 //   4 - 6    and back
-//   7        raking light: x, z on the slab (towards the light), tangent of its height
+//   7        raking light: x, z on the slab (towards the light), tangent of its height; x where the words begin
 //   8        middle of the pool of light x, z, reach x, reach z
 //   9        where the slab gets light at the left: x, width; z of the lower edge of the stream, width
 //   10 + 6i  lane i: far edge, near edge, x of the newest field, width of a field
