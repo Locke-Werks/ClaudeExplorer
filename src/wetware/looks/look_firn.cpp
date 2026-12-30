@@ -78,7 +78,8 @@ std::vector<Stack> stacksOf(int n, float W)
     switch (n) {
     case 1: return {{.050f * W, .385f * W}};
     case 2: return {{-.170f * W, .196f * W}, {.2540f * W, .196f * W}};
-    default: return {{-.235f * W, .133f * W}, {.0435f * W, .133f * W}, {.3220f * W, .133f * W}};
+    // The camera swings, and then the cap of a core must not reach the lath beside it.
+    default: return {{-.235f * W, .130f * W}, {.0435f * W, .130f * W}, {.3220f * W, .130f * W}};
     }
 }
 
