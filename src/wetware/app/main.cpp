@@ -1,6 +1,7 @@
 // Wetware: puts the parts together. The main thread owns one hidden window, the
 // tray and the pausing; reading, layouts, drawing and the windows behind the
 // icons each have a thread of their own.
+#include "app/choose_look.h"
 #include "app/render_loop.h"
 #include "draw/look.h"
 #include "feed/feed.h"
@@ -190,7 +191,6 @@ bool App::start(HINSTANCE instance)
         names.push_back({l->id, l->title});
 
     const Settings first = loadSettings(settingsFile());
-    const Look*    look  = findLook(first.look);
 
     desktop_ = Desktop::start({.changed = [this] {
         if (RenderLoop* l = drawing_.load())
@@ -203,7 +203,7 @@ bool App::start(HINSTANCE instance)
     loop_ = std::make_unique<RenderLoop>(
         RenderLoop::Sources{.surfaces = [this] { return desktop_->surfaces(); }, .looks = looks()},
         std::move(fonts),
-        look ? *look : *looks().front());
+        lookOrDefault(looks(), first.look));
     drawing_ = loop_.get();
 
     feed_ = Feed::start([this](ScenePtr s) { loop_->setScene(std::move(s)); });
@@ -329,12 +329,8 @@ void App::nextLook()
         SetTimer(window_, kLookTimer, kBusyMs, nullptr);
         return;
     }
-    const auto& all = looks();
-    std::size_t at  = 0;
-    while (at < all.size() && s.look != all[at]->id)
-        ++at;
     armLookTimer(s);
-    shell_->setLook(all[(at + 1) % all.size()]->id);
+    shell_->setLook(lookAfter(looks(), s.look).id);
 }
 
 LRESULT App::handle(UINT msg, WPARAM wp, LPARAM lp)

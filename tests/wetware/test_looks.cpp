@@ -8,10 +8,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <ctime>
-#include <map>
-#include <set>
-#include <sstream>
 
 // What every look has to keep, checked for every one that is in the menu: text
 // never touches text, nothing is said that is not in the scene, and it can be
@@ -88,6 +84,12 @@ Scene allIn(State state, int n)
     return s;
 }
 
+// A look without the stream may have its text where the others have it.
+CheckResult checked(const Shot& s, const Look& look, float W, float H, float ui = 1)
+{
+    return checkClaims(s.g, s.style, W, H, look.stream ? ui : 0);
+}
+
 std::string where(const Look& l, int n) { return std::string(l.id) + " with " + std::to_string(n); }
 
 std::string plain(const std::string& s)
@@ -139,137 +141,12 @@ std::vector<std::string> allowed(const Scene& s, std::int64_t now)
         add(q.words);
     for (const Conflict& q : s.conflicts)
         add(q.name);
+    for (const Node& q : s.nodes) {
+        add(q.name);
+        add(q.object);
+    }
     return a;
 }
-
-// The looks of solid matter also show numbers that follow from the scene, with a few
-// fixed names beside them. Worked out here from the scene alone, not with what the looks
-// use, so that a look that counts wrong is found out.
-bool showsNumbers(const Look& l)
-{
-    static const std::set<std::string> ids{"datum",    "kiln",         "quipu",     "intaglio", "firn",
-                                           "meniscus", "counterpoise", "catalogue", "telex"};
-    return ids.count(l.id) != 0;
-}
-
-struct Numbers {
-    std::set<std::string>                        exact;    // counts, shares, ages, times, states
-    std::map<std::string, std::set<std::string>> labels;   // and what may stand beside each
-
-    Numbers(const Scene& s, std::int64_t now)
-    {
-        const auto age = [&](std::int64_t at) {
-            if (at == 0 || at > now)
-                return;
-            const auto sec = (now - at) / 1000;
-            exact.insert(sec < 60     ? std::to_string(sec) + "s"
-                         : sec < 3600 ? std::to_string(sec / 60) + "m"
-                                      : std::to_string(sec / 3600) + "h" + std::to_string(sec / 60 % 60) + "m");
-        };
-        const auto here = [](const Life& life) { return life.goneMs == 0; };
-        const auto put  = [&](const char* label, std::size_t n) {
-            exact.insert(std::to_string(n));
-            if (*label)
-                labels[plain(label)].insert(std::to_string(n));
-        };
-
-        std::size_t all = 0, sessions = 0, waiting = 0, most = 0;
-        for (std::size_t i = 0; i < s.sessions.size(); ++i) {
-            const Session& q     = s.sessions[i];
-            const auto     calls = static_cast<std::size_t>(
-                std::count_if(q.calls.begin(), q.calls.end(),
-                              [&](std::int64_t at) { return at <= now && now - at < 3'600'000; }));
-            all += calls;
-            sessions += here(q.life);
-            waiting += here(q.life) && q.state == State::NeedsYou;
-            put("calls, last hour", calls);
-            if (q.context >= 0) {
-                const std::string share = std::to_string(std::lround(q.context * 100)) + "%";
-                exact.insert(share);
-                labels["context"].insert(share);
-            }
-            std::size_t agents = 0, running = 0, work = 0, background = 0;
-            for (const Agent& a : s.agents)
-                if (a.session == static_cast<int>(i) && here(a.life))
-                    ++agents, running += a.running;
-            for (const Work& w : s.work)
-                if (w.session == static_cast<int>(i) && here(w.life))
-                    ++work, background += w.kind != WorkKind::Tool;
-            put("", agents);
-            put(running == 1 ? "agent runs" : "agents run", running);
-            put("", work);
-            put("in background", background);
-            for (const std::int64_t at : {q.stateMs, q.lastMs, q.lastCallMs})
-                age(at);
-            for (const std::int64_t at : q.calls)
-                age(at);
-        }
-        for (const TaskList& t : s.tasks) {
-            put("", t.items.size());
-            put("", static_cast<std::size_t>(t.done));
-            put("", t.items.size() - static_cast<std::size_t>(t.done));
-            most = std::max(most, t.items.size());
-        }
-        for (const Agent& a : s.agents)
-            age(a.lastCallMs);
-        for (const Work& w : s.work)
-            age(w.startedMs);
-        for (const Message& m : s.messages)
-            age(m.atMs);
-        for (const Call& c : s.calls) {
-            age(c.atMs);
-            const std::time_t at = static_cast<std::time_t>(c.atMs / 1000);
-            std::tm           local{};
-            char              b[16]{};
-            if (localtime_s(&local, &at) == 0 && std::strftime(b, sizeof b, "%H:%M:%S", &local))
-                exact.insert(b);
-        }
-        put("calls, all sessions", all);
-        put(sessions == 1 ? "session" : "sessions", sessions);
-        put(waiting == 1 ? "waits" : "wait", waiting);
-        for (const char* free : {"60 min ago", "now", "also changed by"})
-            labels[plain(free)];   // the ends of a scale, and what a name follows
-        for (const char* state : {"working", "waiting for you", "waiting on background work", "idle"})
-            exact.insert(plain(state));
-        most = std::max({most, s.sessions.size(), s.agents.size(), s.work.size()});
-        for (std::size_t n = 1; n <= most; ++n)
-            exact.insert("+" + std::to_string(n));   // what found no room
-    }
-
-    // Whether `said` is made of nothing but the above and words of the scene. A number has
-    // to be right: that some text of the scene has the same digits does not count.
-    bool allow(const std::string& said, const std::vector<std::string>& words, const std::string& before,
-               const std::string& after) const
-    {
-        std::vector<std::string> parts;
-        std::istringstream       in(said);
-        for (std::string w; in >> w;)
-            parts.push_back(w);
-        std::vector<char> open(parts.size() + 1);   // open[i]: the first i are accounted for
-        open[0] = 1;
-        for (std::size_t i = 0; i < parts.size(); ++i) {
-            if (!open[i])
-                continue;
-            std::string p;
-            for (std::size_t j = i; j < parts.size(); ++j) {
-                p += parts[j];
-                const bool number = p.find_first_not_of("0123456789+%:/smh") == std::string::npos;
-                bool       fine   = exact.count(p) != 0;
-                if (const auto l = labels.find(p); l != labels.end()) {
-                    const auto beside = [&](const std::string& n) { return l->second.count(plain(n)) != 0; };
-                    fine = fine || l->second.empty() || beside(before) || beside(after) ||
-                           (i > 0 && beside(parts[i - 1])) || (j + 1 < parts.size() && beside(parts[j + 1]));
-                }
-                if (!fine && !number)
-                    fine = std::any_of(words.begin(), words.end(),
-                                       [&](const std::string& a) { return a.find(p) != std::string::npos; });
-                if (fine)
-                    open[j + 1] = 1;
-            }
-        }
-        return open.back() != 0;
-    }
-};
 
 } // namespace
 
@@ -288,7 +165,7 @@ TEST(textNeverTouchesText)
                 for (const double t : {0.0, 21.0, 67.0, 140.0}) {
                     Shot shot;
                     drawInto(shot, *look, s, l, check::kSceneNow, t, glyphs);
-                    const CheckResult r = checkClaims(shot.g, shot.style, z.W, z.H, z.ui);
+                    const CheckResult r = checked(shot, *look, z.W, z.H, z.ui);
                     CHECK_NOTE(n == 0 || r.areas > 0, where(*look, n) + " claims nothing");
                     for (const std::string& p : r.problems)
                         CHECK_NOTE(false, where(*look, n) + " at " + std::to_string(int(z.W)) +
@@ -309,19 +186,12 @@ TEST(allWordsComeFromTheScene)
             const Layout l  = findLayout(*look, s, glyphs, kW, kH, 1, nullptr);
             Shot         shot;
             drawInto(shot, *look, s, l, check::kSceneNow, 0, glyphs);
-            const Numbers numbers(s, check::kSceneNow);
-            const auto&   drawn = shot.g.drawn;
-            for (std::size_t i = 0; i < drawn.size(); ++i) {
-                const DrawnText&  d = drawn[i];
+            for (const DrawnText& d : shot.g.drawn) {
                 const std::string p = plain(d.s);
-                CHECK_NOTE(p.empty() ||
-                               std::any_of(ok.begin(), ok.end(),
-                                           [&](const std::string& a) {
-                                               return a.find(p) != std::string::npos;
-                                           }) ||
-                               (showsNumbers(*look) &&
-                                numbers.allow(d.s, ok, i ? drawn[i - 1].s : std::string(),
-                                              i + 1 < drawn.size() ? drawn[i + 1].s : std::string())),
+                CHECK_NOTE(p.empty() || std::any_of(ok.begin(), ok.end(),
+                                                    [&](const std::string& a) {
+                                                        return a.find(p) != std::string::npos;
+                                                    }),
                            where(*look, n) + " says \"" + d.s + "\"");
             }
         }
@@ -387,7 +257,7 @@ TEST(aNewPanelMovesNothing)
             }
             Shot shot;
             drawInto(shot, *look, m, b, check::kSceneNow, 0, glyphs);
-            for (const std::string& p : checkClaims(shot.g, shot.style, kW, kH).problems)
+            for (const std::string& p : checked(shot, *look, kW, kH).problems)
                 CHECK_NOTE(false, where(*look, n) + " after a new panel: " + p);
         }
     }
@@ -451,7 +321,7 @@ TEST(dimmingMovesNothing)
         drawInto(lit, *look, s, l, check::kSceneNow, 3, glyphs);
         drawInto(dim, *look, s, l, check::kSceneNow, 3, glyphs, 1);
         CHECK_NOTE(lit.g.drawn.size() == dim.g.drawn.size(), look->id);
-        CHECK_NOTE(checkClaims(dim.g, dim.style, kW, kH, 1).problems.empty(), look->id);
+        CHECK_NOTE(checked(dim, *look, kW, kH).problems.empty(), look->id);
         CHECK_NOTE(lit.g.inst.size() == dim.g.inst.size(), look->id);
         if (lit.g.inst.size() != dim.g.inst.size())
             continue;

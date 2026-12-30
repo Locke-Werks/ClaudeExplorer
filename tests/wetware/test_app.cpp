@@ -4,6 +4,7 @@
 #include "scenes.h"
 
 #include "app/budget.h"
+#include "app/choose_look.h"
 #include "app/frame_clock.h"
 #include "app/frame_stats.h"
 #include "app/render_loop.h"
@@ -121,6 +122,29 @@ bool feed(Budget& b, double& now, double seconds, double ms)
 }
 
 } // namespace
+
+TEST(aLookThatIsGoneBecomesTheDefault)
+{
+    const auto all = looks();
+    for (const char* id : {"gone", "", "Cortex"})
+        CHECK_NOTE(&lookOrDefault(all, id) == all.front(), id);
+    for (const Look* l : all)
+        CHECK_NOTE(&lookOrDefault(all, l->id) == l, l->id);
+}
+
+TEST(theTimedChangeStepsOnFromTheDefaultWhenALookIsGone)
+{
+    const auto all = looks();
+    CHECK(&lookAfter(all, "gone") == all[1 % all.size()]);
+
+    // From there through all of them, and back to the first.
+    std::string id = "gone";
+    for (std::size_t i = 1; i <= 2 * all.size(); ++i) {
+        id = lookAfter(all, id).id;
+        CHECK_NOTE(id == all[i % all.size()]->id, id);
+    }
+    CHECK(&lookAfter(all.first(1), "gone") == all.front());
+}
 
 TEST(drawsOnlyWhatSomebodyCanSee)
 {

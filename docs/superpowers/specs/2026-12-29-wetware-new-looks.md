@@ -1,5 +1,7 @@
 # Wetware: nine new looks
 
+**These looks were removed in 1.3.0.** What follows is kept as it was written.
+
 Date: 2026-12-29. Status: mockups. All nine are to be built; nothing is in the app yet.
 
 One minimalist look with dense data and eight looks with their own space, material and light. All are

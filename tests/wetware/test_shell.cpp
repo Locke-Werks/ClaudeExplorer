@@ -696,6 +696,28 @@ TEST(shellKeepsHiddenAndUnknownLook)
     });
 }
 
+TEST(shellForgetsALookThatIsGone)
+{
+    onPrivateDesktop([] {
+        Bench b(false, 96, false);
+        fs::create_directories(fs::path(b.file).parent_path());
+        write(b.file, "{\"look\":\"gone\",\"changeLooks\":true,\"changeMinutes\":30}");
+        b.start();
+        CHECK(b.shell->settings().look == "cortex" && b.tip == L"Wetware: Cortex");
+        CHECK(b.shell->settings().changeLooks && b.shell->settings().changeMinutes == 30);
+
+        // Whatever is saved next no longer has it.
+        CHECK(b.command(kMenuDim));
+        CHECK(loadSettings(b.file).look == "cortex" && !has(read(b.file), "gone"));
+
+        // The timed change goes on, and nothing unknown gets in that way.
+        b.shell->setLook("gone");
+        CHECK(b.shell->settings().look == "cortex");
+        b.shell->setLook("substrate");
+        CHECK(loadSettings(b.file).look == "substrate" && loadSettings(b.file).changeLooks);
+    });
+}
+
 // -------------------------------------------------------------------- window
 
 TEST(windowAppliesAtOnce)

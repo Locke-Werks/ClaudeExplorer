@@ -7,12 +7,11 @@
 #include <span>
 #include <vector>
 
-// What the looks made of solid matter share: ink that is dark on light, small words,
-// terminals without a panel, ways around text.
+// Help for a look made of solid matter: ink that is dark on light, small words, ways
+// around text.
 //
 // Such a look has a folder looks/<id> with its shaders, see looks/CMakeLists.txt, and
-//
-//     const Look kDatum{"datum", L"Datum", kSize, layout, draw, {}, {.solid = kSolid_datum, .glass = kGlass_datum}};
+// names them in Look::shaders, as looks/look_symbiont.cpp does.
 //
 // Its draw() starts with `Solids& s = solids(f);`. Everything is in look units there. The
 // numbers of the camera in Style are in pixels: camera() sets them from units.
@@ -51,44 +50,12 @@ inline Col hex(unsigned v, float cover = 1)
 }
 
 // ------------------------------------------------------------------- words
-// Only what follows from the scene: counts, ages, times, shares, and a few fixed names
-// for such numbers.
+// Only what follows from the scene.
 
-Text countText(std::int64_t n);        // "24"
-Text moreText(int n);                  // "+3", for what found no room
-Text agoText(std::int64_t ms);         // "38s", "12m", "3h 0m"
-Text percentText(float share);         // "24%"
-Text clockText(std::int64_t atMs);     // "14:03:22", local time
-Text stateWord(const Session& s);      // "working", "waiting for you", "waiting on background work", "idle"
-Text joined(const Text& a, const char* between, const Text& b);   // without `between` when one is empty
-
-enum class Label {
-    CallsLastHour,      // "calls, last hour"
-    CallsAllSessions,   // "calls, all sessions"
-    Context,            // "context"
-    AgentRuns,          // "agent runs"
-    AgentsRun,          // "agents run"
-    InBackground,       // "in background"
-    HourAgo,            // "60 min ago"
-    Now,                // "now"
-    Sessions,           // "sessions"
-    Session,            // "session"
-    Wait,               // "wait"
-    Waits,              // "waits"
-    AlsoChangedBy,      // "also changed by"
-    kLabels
-};
-const Text& label(Label l);
-
-// ------------------------------------------------------------------- drawing
-
-struct Inks {
-    Col command, prose, quiet;
-};
-// The end of a terminal: its last `n` rows, the baseline of the first at `o`, typed in as
-// they come. Returns how many there are.
-int terminal(Frame& f, const std::vector<Row>& rows, V3 o, V3 ux, V3 uy, float w, float size, float line, int n,
-             const Inks& k);
+Text countText(std::int64_t n);     // "24"
+Text moreText(int n);               // "+3", for what found no room
+Text agoText(std::int64_t ms);      // "38s", "12m", "3h 0m"
+Text stateWord(const Session& s);   // "working", "waiting for you", "waiting on background work", "idle"
 
 // ------------------------------------------------------------------- places
 
@@ -119,9 +86,6 @@ float sinceWait(const Frame& f, int session);
 std::vector<int> agentsOf(const Scene& s, int session);   // into Scene::agents
 std::vector<int> workOf(const Scene& s, int session);     // into Scene::work
 const TaskList*  tasksOf(const Scene& s, int session);    // null when there are none
-// Calls in each of the last `n` parts of the hour, 0 is the newest.
-std::vector<int> perSlice(const Frame& f, const Session& s, int n);
-
 inline float lerp(float a, float b, float u) { return a + (b - a) * u; }
 inline float smooth(float a, float b, float x) { return ease((x - a) / (b - a)); }
 // Even motion to and fro, for cameras: it has no jolt anywhere.

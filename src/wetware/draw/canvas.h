@@ -44,13 +44,9 @@ enum class Shape {
 // have a substitute where they are not installed. See kFamilies in render/fonts.cpp.
 enum class Font {
     Mono = 0, Head = 1, Body = 2,
-    DinLight, Din, DinBold,       // Bahnschrift 300, 400, 600
-    Gill, GillSemi, GillBold,     // Gill Sans MT 400, 600, 700
-    Palatino, PalatinoBold,       // Palatino Linotype 400, 700
-    Slab, SlabBold,               // Rockwell 400, 700
-    SansSemi,                     // Segoe UI 600
+    SansSemi,   // Segoe UI 600
 };
-inline constexpr int kFonts = 14;
+inline constexpr int kFonts = 4;
 
 // A glyph in the atlas. The box is in em, relative to the pen on the baseline.
 struct GlyphBox {

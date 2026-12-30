@@ -81,7 +81,7 @@ It is not marked as the latest release of this repository, because that is
 always Claude Explorer. The two install, update and uninstall separately, and
 each works with or without the other. Both can run at the same time.
 
-There are eighteen looks:
+There are ten looks:
 
 | | |
 |---|---|
@@ -94,18 +94,10 @@ There are eighteen looks:
 | Ridgeline | mountain ranges, as high as the calls were dense |
 | Abyss | deep water, each session a glowing medusa |
 | Classic | the canvas of Claude Explorer: discs, boxes and links on black |
-| Datum | gray metal plates over a sheet, each session a plate, higher when it needs you |
-| Kiln | a potter's bench, each session a pot with a ridge for each minute of the hour |
-| Quipu | wool cords on a beam, each session a cord with the last hour in its knots |
-| Intaglio | wet clay, each session a steel seal that rolls the last hour into it |
-| Firn | ice cores in a cold dark room, the last hour frozen in as layers |
-| Meniscus | drops of black ferrofluid on a pale plate, the calls standing up as spikes |
-| Counterpoise | a mobile of painted sheet metal, each session a plate over a row of weights |
-| Catalogue | a card cabinet, each session an open drawer with a card for each minute |
-| Telex | rolls of paper tape in deep space, punched with the last hour |
+| Symbiont | the inside of one alien body, each session an organ, each event a growth on it |
 
-In all of them red means a session is waiting for you, and the newest tool calls
-run at the top.
+In all of them red means a session is waiting for you. The newest tool calls run
+at the top, except in Symbiont, which shows each call where it happened.
 
 Everything else is in the tray icon. Its menu hides the wallpaper, picks the
 look, and can change the look by itself, every 30 minutes unless you set another

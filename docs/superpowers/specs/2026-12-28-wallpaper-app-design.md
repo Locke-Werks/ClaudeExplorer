@@ -6,13 +6,13 @@ Status: name and looks are settled by the user. The rest is for approval.
 
 A live wallpaper that shows what every Claude Code session on this machine is doing, as a dense science fiction picture: an AI brain at work. It is there to be looked at. Claude Explorer stays the tool to read and click in.
 
-Wetware is its own app in this repository, with its own name, icon, settings and installer. It shares the code that reads sessions and draws with its own GPU renderer. It ships with eighteen looks: the first release had eight, Classic, the canvas of Claude Explorer, came later, and then nine of solid, lit matter: Datum, Kiln, Quipu, Intaglio, Firn, Meniscus, Counterpoise, Catalogue and Telex, described in `2026-12-29-wetware-new-looks.md`.
+Wetware is its own app in this repository, with its own name, icon, settings and installer. It shares the code that reads sessions and draws with its own GPU renderer. It ships with ten looks: the first release had eight, then came Classic, the canvas of Claude Explorer, and Symbiont, described in `2026-12-30-wetware-symbiont.md`. Nine others were in 1.2.0 only, see `2026-12-29-wetware-new-looks.md`.
 
 ## Goals
 
-- Eighteen looks that differ in structure, motion and material, not only in color.
+- Ten looks that differ in structure, motion and material, not only in color.
 - Everything that looks like information is information: each text, number, node, link, pulse and streak comes from a real session.
-- Terminal boxes, task lists, tool calls, labels and rings stay. Messages between sessions are streaks of light.
+- Terminal boxes, task lists, tool calls, labels and rings stay. Messages between sessions are streaks of light. Symbiont shows bodies with titles instead of boxes.
 - It runs all day beside games, a video encoder and local models on one RTX 4090 without anyone noticing its cost.
 - It stops drawing when nobody can see it and comes back with the current picture.
 
@@ -23,7 +23,7 @@ Wetware is its own app in this repository, with its own name, icon, settings and
 | Decision | Consequence |
 |---|---|
 | Separate app, same repository, shared session reading | New executable beside Claude Explorer |
-| "The command stream up top can remain, but no legend/key." | The tool call stream is at the top of every look. There is no legend, not even behind a setting. Claude Explorer keeps its key |
+| "The command stream up top can remain, but no legend/key." | The tool call stream is at the top of every look but Symbiont, which shows each call where it happened. There is no legend, not even behind a setting. Claude Explorer keeps its key |
 | The app is called Wetware | See [Names](#names) |
 | All eight looks ship: Cortex, Substrate, Orrery, Cerebrum, Arcology, Slipstream, Ridgeline, Abyss | Eight looks on one core. The first release waits for all of them |
 | The look is picked in the tray menu | It switches live and is remembered |
@@ -112,7 +112,7 @@ cx_sessions   (exists)  registry, hook log, transcripts, tasks, messages -> boar
          feed      one thread: watches files, builds the board, publishes snapshots
          scene     what is on screen, with stable identity and transitions
          layout    the collision rule, on the feed thread
-         looks/    eighteen modules
+         looks/    ten modules
          render    device, atlas, instance buffer, bloom, tone mapping
          host      windows per monitor, attach, swap chains, pausing
          shell     tray icon, settings, single instance, start with Windows
@@ -243,6 +243,7 @@ The signal is `AgentColumn::Awaiting`. In every look the session keeps the color
 | Slipstream | The rails of the lane are dashed, bars dimmed |
 | Ridgeline | The crest line is dashed, no signal fire |
 | Abyss | The rim is dotted, the bell strokes slowly and shallowly |
+| Symbiont | The organ is half bright with a dashed ring of light, the stalks to its work stay lit |
 
 None of these is in the pictures. Stage 2 designs the first one in Cortex, and each later look brings its own.
 
@@ -358,6 +359,22 @@ Deep water with glowing medusae. Each session is one animal, subagents are small
 | Dart of light with ripples | A message |
 
 Atmosphere: light from the surface, haze, soft plankton, current, the anatomy of the animals, which is the same for all.
+
+### Symbiont
+
+The inside of one alien body, solid, wet and lit. Each session is an organ in a chamber of its own. The full design, with the sign of every event and its course, is in `2026-12-30-wetware-symbiont.md`.
+
+| Effect | Real signal |
+|---|---|
+| A body with a short title on a stalk | One call, prompt or other event of that session. Its form is its kind |
+| Spores in the skin around the organ, the oldest at the rim | The events of the last hour |
+| A bead that runs back along the stalk | The result of the call |
+| A cracked body with a sulfur yellow rim | The call failed |
+| A smaller organ that buds off | A subagent |
+| Red organ with a slow beat | Waiting for the user |
+| A glowing body that runs through the wall to another chamber | A message |
+
+It has no panels and no stream at the top. Atmosphere: the tissue between the chambers, its veins and pores.
 
 ### Known weaknesses of the looks
 
@@ -601,6 +618,8 @@ Weight and drag. Everything has a bow wave and swings after. Camera: drifts with
 ## Rendering
 
 **Frame.** One background pass, with the haze at quarter size. All shapes and glyphs as instanced quads from one buffer (96 bytes each), and one draw call per particle emitter in between, in painter's order. Then a bloom chain of seven steps, one pass for light shafts, and one for refraction and tone mapping. Colors are linear FP16 from start to end.
+
+**Solids.** A look can also put lit bodies into the picture, and Symbiont does: boxes, round shapes and free meshes with a depth buffer, a shadow map of up to 4096 pixels, ambient occlusion at half size, four samples a pixel, soft reflections of a made studio and a glass pass. Its own shaders give them their material, can move the vertices of a mesh, and can draw textures that the others read. Solids hide text and shapes behind them, so the collision check also finds an opaque solid in front of text. It does not know what a shader moves. A look without solids pays nothing for this. The interface is `draw/solids.h` and `draw/kit.h`.
 
 **Text.** DirectWrite rasterizes glyphs in grayscale at their real pixel size into one atlas, and the renderer places them. Windows Terminal splits the work in the same way. Tilted panels sample the atlas with mips and anisotropic filtering. Text on a working session is never smaller than 13 pixels at 100 percent scaling, and grows with the scaling of the monitor. Direct2D per frame was rejected because each switch costs a flush. Distance fields are weaker at these sizes and stay an option for large names only.
 

@@ -21,22 +21,12 @@ namespace {
 
 constexpr std::size_t kAlways = 3;   // Mono, Head and Body, loaded at the start
 
-// The fonts of the looks with solids, in the order of enum Font.
+// The other fonts, in the order of enum Font: the first name that is installed.
 struct Family {
     int            weight;
     const wchar_t* names[3];
 };
 constexpr Family kFamilies[] = {
-    {300, {L"Bahnschrift", L"Segoe UI Light", L"Segoe UI"}},
-    {400, {L"Bahnschrift", L"Segoe UI"}},
-    {600, {L"Bahnschrift", L"Segoe UI"}},
-    {400, {L"Gill Sans MT", L"Trebuchet MS", L"Segoe UI"}},
-    {600, {L"Gill Sans MT", L"Trebuchet MS", L"Segoe UI"}},
-    {700, {L"Gill Sans MT", L"Trebuchet MS", L"Segoe UI"}},
-    {400, {L"Palatino Linotype", L"Georgia"}},
-    {700, {L"Palatino Linotype", L"Georgia"}},
-    {400, {L"Rockwell", L"Georgia"}},
-    {700, {L"Rockwell", L"Georgia"}},
     {600, {L"Segoe UI"}},
 };
 static_assert(std::size(kFamilies) == kFonts - kAlways);

@@ -3,9 +3,7 @@
 #include "scene/text_maker.h"
 
 #include <algorithm>
-#include <array>
 #include <cstdio>
-#include <ctime>
 #include <queue>
 
 namespace cx::wet {
@@ -47,68 +45,12 @@ Text agoText(std::int64_t ms)
     return TextMaker::make(b);
 }
 
-Text percentText(float share)
-{
-    return TextMaker::make(std::to_string(std::lround(std::clamp(share, 0.f, 9.99f) * 100)) + "%");
-}
-
-Text clockText(std::int64_t atMs)
-{
-    const std::time_t at = static_cast<std::time_t>(atMs / 1000);
-    std::tm           local{};
-    if (localtime_s(&local, &at) != 0)
-        return {};
-    char b[16];
-    return std::strftime(b, sizeof b, "%H:%M:%S", &local) ? TextMaker::make(b) : Text();
-}
-
 Text stateWord(const Session& s)
 {
     return TextMaker::make(s.state == State::Working    ? "working"
                            : s.state == State::NeedsYou ? "waiting for you"
                            : s.state == State::Awaiting ? "waiting on background work"
                                                         : "idle");
-}
-
-Text joined(const Text& a, const char* between, const Text& b)
-{
-    return a.empty() ? b : b.empty() ? a : TextMaker::make(a.str() + between + b.str());
-}
-
-const Text& label(Label l)
-{
-    static const std::array<Text, static_cast<std::size_t>(Label::kLabels)> all{
-        TextMaker::make("calls, last hour"), TextMaker::make("calls, all sessions"),
-        TextMaker::make("context"),          TextMaker::make("agent runs"),
-        TextMaker::make("agents run"),       TextMaker::make("in background"),
-        TextMaker::make("60 min ago"),       TextMaker::make("now"),
-        TextMaker::make("sessions"),         TextMaker::make("session"),
-        TextMaker::make("wait"),             TextMaker::make("waits"),
-        TextMaker::make("also changed by")};
-    return all[static_cast<std::size_t>(l)];
-}
-
-// ------------------------------------------------------------------- drawing
-
-int terminal(Frame& f, const std::vector<Row>& rows, V3 o, V3 ux, V3 uy, float w, float size, float line, int n,
-             const Inks& k)
-{
-    const int have  = static_cast<int>(rows.size());
-    const int shown = std::min(have, std::max(n, 0));
-    float     since = 0;
-    for (int i = 0; i < shown; ++i) {
-        const auto at = static_cast<std::size_t>(have - shown + i);
-        const Row& r  = rows[at];
-        // Lines that came together are typed one after the other.
-        since           = i > 0 && r.atMs != 0 && r.atMs == rows[at - 1].atMs ? std::min(since + .07f, .35f) : 0;
-        const float age = r.atMs == 0 ? 1e6f : static_cast<float>(f.now - r.atMs) / 1000 - since;
-        if (age < 0)
-            continue;
-        const float share = age / std::clamp(static_cast<float>(r.text.str().size()) / 260.f, .10f, .40f);
-        const Col   c     = r.tone == Tone::Command ? k.command : r.tone == Tone::Quiet ? k.quiet : k.prose;
-        f.g.text(Font::Mono, size, o + uy * (static_cast<float>(i) * line), ux, uy, c, r.text, w, share);
-    }
-    return shown;
 }
 
 // ------------------------------------------------------------------- places
@@ -147,7 +89,7 @@ std::vector<Flying> flying(const Frame& f, float after)
 {
     std::vector<Flying> out;
     for (const Flight& q : flightsOf(f))
-        // Not Flight::flies, which ends with the rings of the present looks.
+        // Not Flight::flies, which ends with the rings that flights() draws.
         if (f.scene.messages[static_cast<std::size_t>(q.index)].seenMs != 0 &&
             q.age < kFlyMs + static_cast<std::int64_t>(after * 1000))
             out.push_back({&f.scene.messages[static_cast<std::size_t>(q.index)], q, flightTime(q.age)});
@@ -195,16 +137,6 @@ const TaskList* tasksOf(const Scene& s, int session)
         if (t.session == session && !t.items.empty())
             return &t;
     return nullptr;
-}
-
-std::vector<int> perSlice(const Frame& f, const Session& s, int n)
-{
-    std::vector<int>       out(static_cast<std::size_t>(n));
-    constexpr std::int64_t kHour = 3'600'000;
-    for (const std::int64_t at : s.calls)
-        if (const std::int64_t age = f.now - at; age >= 0 && age < kHour)
-            ++out[static_cast<std::size_t>(age * n / kHour)];
-    return out;
 }
 
 // ------------------------------------------------------------- ways around text
