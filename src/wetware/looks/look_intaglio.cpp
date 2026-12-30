@@ -113,7 +113,13 @@ struct LaneWish {
     State state  = State::Idle;
     int   rows   = 0;   // that it has to show
     int   agents = 0;
+    float asks   = 0;   // how long its question is, in widths of the picture for letters of size 1
 };
+// The question of a waiting session is what the picture is for: it has its lines in every
+// tier, and two where one is too short.
+constexpr float kAsks = 1.22f;   // its letters, beside those of the terminal
+int linesToAsk(const LaneWish& w, float row) { return w.asks <= 0 ? 0 : w.asks * row * kAsks > .29f ? 2 : 1; }
+
 struct LaneSize {
     float h = 0;
     std::array<float, 8> v{};
@@ -129,7 +135,8 @@ LaneSize sizeOf(const LaneWish& w, const Tier& t)
     const bool works = w.state == State::Working, idle = w.state == State::Idle;
     const int  most  = works ? t.rowsWorks : idle ? t.rowsIdle : t.rowsWaits;
     // One that works will soon have something to say.
-    const int   rows   = std::min(most, works ? std::max(w.rows, 3) : w.rows);
+    const int   asks   = linesToAsk(w, t.row);
+    const int   rows   = std::max(std::min(most, works ? std::max(w.rows, 3) : w.rows + std::max(asks - 1, 0)), asks);
     const float band   = works ? t.works : idle ? t.rests : lerp(t.rests, t.works, .55f);
     const bool  counts = w.agents > t.agents && t.agents >= 2;
     const int   lines  = w.agents <= t.agents ? w.agents : counts ? t.agents : 0;
@@ -187,7 +194,10 @@ bool layout(LayoutTask& task, Layout& out)
         LaneWish w;
         w.state = s.state;
         w.rows  = static_cast<int>(std::count_if(s.rows.begin(), s.rows.end(), [](const Row& r) { return !r.text.empty(); }));
-        w.rows += s.state == State::NeedsYou && !s.attention.empty();
+        if (s.state == State::NeedsYou && !s.attention.empty()) {
+            ++w.rows;
+            Canvas::forEach(s.attention.str(), [&](char32_t c) { w.asks += task.metrics.advance(Font::Body, c) / W; });
+        }
         w.rows += std::any_of(scene.conflicts.begin(), scene.conflicts.end(), [&](const Conflict& c) {
             return c.sameFile && (c.a == task.sessions[i] || c.b == task.sessions[i]);
         });
@@ -251,7 +261,8 @@ bool layout(LayoutTask& task, Layout& out)
             const int       wouldBe  = wishes[i].agents - static_cast<int>(fresh.v[kLines] - fresh.v[kCounts] + .5f);
             const float     rows     = lane->v[kRows], better = fresh.v[kRows];
             const bool      speaks   = s.state == State::Working || s.state == State::NeedsYou;
-            if (!leaves && (wouldBe < hidden || (speaks && (better >= rows + 2 || (rows < 1 && better >= 1)))))
+            const bool      unasked  = rows + .5f < static_cast<float>(linesToAsk(wishes[i], lane->v[kRow]));
+            if (!leaves && (wouldBe < hidden || unasked || (speaks && (better >= rows + 2 || (rows < 1 && better >= 1)))))
                 return false;
             out.sessions.push_back(*lane);
         }
@@ -671,6 +682,11 @@ private:
                                       std::min(v[kName], 30.f), v[kName]);
         int         rows = static_cast<int>(v[kRows] + .5f);
 
+        std::vector<Text> question;
+        if (asks && !s.attention.empty() && rows > 0)
+            question = wrap(g_.metrics(), Font::Body, row * kAsks, s.attention, roomAt(y + step * 2), std::min(rows, 2));
+        const int questions = static_cast<int>(question.size());
+
         // The same file was changed by another session.
         Text file, both;
         int  more = -1;   // that are not named
@@ -703,7 +719,7 @@ private:
             if (rests > 0)
                 parts.push_back({moreText(rests), mid});
         }
-        const bool bothInline = !both.empty() && rows - (asks && !s.attention.empty()) < 1;
+        const bool bothInline = !both.empty() && rows - questions < 1;
         if (bothInline)
             parts.push_back({file, orange});
         const std::size_t fileAt = bothInline ? parts.size() - 1 : 0;
@@ -724,7 +740,7 @@ private:
         }
         // The state stands beside the name, or below it where the name needs the width.
         // Never at the cost of the line that names a conflict.
-        const int   taken = (asks ? 1 : 0) + (!both.empty() && !bothInline ? 1 : 0);
+        const int   taken = (asks ? std::max(questions, 1) : 0) +(!both.empty() && !bothInline ? 1 : 0);
         const bool  below = full + gap + first + tail > most && rows > taken;
         const float forName = below ? most : std::max(most - gap - first - tail, most * .42f);
         {
@@ -743,8 +759,10 @@ private:
                     say(Font::Mono, size, x, y, orange, rest, most - x + gap, 1, holds);
             }
             y += step * 1.12f;
-            if (asks && !s.attention.empty() && rows > 0) {
-                say(Font::Body, row * 1.22f, 0, y, red, s.attention, roomAt(y), sinceWait(f_, l.session) / .5f, holds);
+            float typed = sinceWait(f_, l.session) / .5f;   // one line after the other
+            for (const Text& t : question) {
+                say(Font::Body, row * kAsks, 0, y, red, t, roomAt(y), std::max(typed, 0.f), holds);
+                typed -= 1;
                 y += step * 1.06f;
                 --rows;
             }
