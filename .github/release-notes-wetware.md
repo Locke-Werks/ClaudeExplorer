@@ -5,22 +5,25 @@ Sessions, subagents, terminals, tool calls, task lists and the messages between
 sessions, drawn behind the desktop icons. Every text, number, link and pulse
 comes from a real session.
 
-Nine looks: Cortex, Substrate, Orrery, Cerebrum, Arcology, Slipstream, Ridgeline,
-Abyss and Classic. The tray icon switches between them and hides the wallpaper, and
-so does Ctrl+Alt+W for hiding.
+Eighteen looks: Cortex, Substrate, Orrery, Cerebrum, Arcology, Slipstream,
+Ridgeline, Abyss, Classic, Datum, Kiln, Quipu, Intaglio, Firn, Meniscus,
+Counterpoise, Catalogue and Telex. The tray icon switches between them and hides the
+wallpaper, and so does Ctrl+Alt+W for hiding.
 
 It stops drawing on a monitor whose desktop is covered, and while the session is
 locked or the display is off. Nothing leaves the machine.
 
-New in 1.1.0:
+New in 1.2.0, nine looks of solid, lit matter:
 
-- Classic, a ninth look: the canvas of Claude Explorer as a wallpaper, with its
-  discs, boxes and links on black.
-- Ridgeline has depth. Each range stands on its own plane over one ground, and the
-  camera slides the near ranges against the far ones.
-- "Dim what is quiet" in the tray menu lowers the light of everything but working
-  sessions, new calls, messages in flight and sessions that wait for you. It is off
-  by default.
+- Datum: gray metal plates over a sheet. A plate stands higher when it needs you.
+- Kiln: pots on a potter's bench, with a ridge for each minute of the last hour.
+- Quipu: wool cords on a beam, with the last hour in their knots.
+- Intaglio: steel seals that roll the last hour into wet clay.
+- Firn: ice cores in a cold dark room, with the last hour frozen in as layers.
+- Meniscus: drops of black ferrofluid on a pale plate, with the calls as spikes.
+- Counterpoise: a mobile of painted sheet metal, with the last hour as weights.
+- Catalogue: open drawers of a card cabinet, with a card for each minute.
+- Telex: rolls of paper tape in deep space, punched with the last hour.
 
 Works with or without Claude Explorer. Each installs, updates and uninstalls on
 its own.

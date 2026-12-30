@@ -17,8 +17,8 @@
 This repository ships two programs. **Claude Explorer** is the window described
 below: [download](https://github.com/Locke-Werks/ClaudeExplorer/releases/latest).
 **Wetware** is a live wallpaper of the same sessions, behind your desktop icons:
-[release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.1.0),
-[installer](https://github.com/Locke-Werks/ClaudeExplorer/releases/download/wetware-v1.1.0/Wetware-Setup.exe),
+[release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.2.0),
+[installer](https://github.com/Locke-Werks/ClaudeExplorer/releases/download/wetware-v1.2.0/Wetware-Setup.exe),
 [what it is](#wetware).
 
 [![Claude Explorer demo](https://img.youtube.com/vi/eFZSu8pUQnI/maxresdefault.jpg)](https://www.youtube.com/watch?v=eFZSu8pUQnI)
@@ -76,12 +76,12 @@ terminal output, messages. Press `Ctrl+Alt+W` before you share your screen. The
 wallpaper then stays hidden, also after a restart, until you show it again.
 
 Get it from the
-[Wetware 1.1.0 release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.1.0).
+[Wetware 1.2.0 release](https://github.com/Locke-Werks/ClaudeExplorer/releases/tag/wetware-v1.2.0).
 It is not marked as the latest release of this repository, because that is
 always Claude Explorer. The two install, update and uninstall separately, and
 each works with or without the other. Both can run at the same time.
 
-There are nine looks:
+There are eighteen looks:
 
 | | |
 |---|---|
@@ -94,6 +94,15 @@ There are nine looks:
 | Ridgeline | mountain ranges, as high as the calls were dense |
 | Abyss | deep water, each session a glowing medusa |
 | Classic | the canvas of Claude Explorer: discs, boxes and links on black |
+| Datum | gray metal plates over a sheet, each session a plate, higher when it needs you |
+| Kiln | a potter's bench, each session a pot with a ridge for each minute of the hour |
+| Quipu | wool cords on a beam, each session a cord with the last hour in its knots |
+| Intaglio | wet clay, each session a steel seal that rolls the last hour into it |
+| Firn | ice cores in a cold dark room, the last hour frozen in as layers |
+| Meniscus | drops of black ferrofluid on a pale plate, the calls standing up as spikes |
+| Counterpoise | a mobile of painted sheet metal, each session a plate over a row of weights |
+| Catalogue | a card cabinet, each session an open drawer with a card for each minute |
+| Telex | rolls of paper tape in deep space, punched with the last hour |
 
 In all of them red means a session is waiting for you, and the newest tool calls
 run at the top.
