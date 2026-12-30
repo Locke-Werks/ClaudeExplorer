@@ -26,9 +26,11 @@ constexpr float kWide = 2940, kHigh = 1848;   // the picture that all lengths ar
 constexpr float kDist = 2600, kPitch = .985f;
 constexpr float kText = 14.6f;                // smallest letters, in pixels at 100 percent
 constexpr float kGap  = 45;                   // from a drop to words, on either side
-constexpr float kLampX = 1.22f, kLampY = 1.5f;   // the light of a lamp, against what it is for
-constexpr float kShadeX = 1.8f, kShadeY = 2.0f; // the same of a shade, against the words
-constexpr float kDeeper = .65f;              // see deeper()
+constexpr float kLampX = 1.15f, kLampY = 1.21f;   // the light on words, against half their size
+constexpr float kLampR = .87f;                // the light on a drop, against its mould
+constexpr float kLift  = .25f;                // how much brighter than without dimming it is in a lamp
+constexpr float kShadeX = 1.6f, kShadeY = 1.8f;   // a shade, against the words
+constexpr float kDeeper = .80f;               // see deeper()
 constexpr float kTurns  = .04f;               // part of a line that is between two inks, see print()
 constexpr float kBrim = 1.09f;               // how far a full one stands over its mould
 
@@ -276,15 +278,15 @@ public:
         // About the same number of texels for one drop as for many.
         const int tile = std::clamp(2048 / tiles, 128, 1280);
 
-        std::vector<Vec4> head(3 + n * 7), tail;
+        std::vector<Vec4> head(3 + n * 8), tail;
         const auto        base = static_cast<float>(head.size());
         for (std::size_t j = 0; j < n; ++j)
-            drop(here[j], &head[3 + j * 7], tail, base);
+            drop(here[j], &head[3 + j * 8], tail, base);
         const float air = base + static_cast<float>(tail.size());
         const int   m   = inTheAir(tail);
         head[0] = {static_cast<float>(n), static_cast<float>(tiles), static_cast<float>(tile), static_cast<float>(m)};
         head[1] = {-W / 2 + 270, edge.p.z, W / 2, air};
-        head[2] = {f_.levels.empty() ? 0.f : 1.f, f_.inBackground(1), back, deeper()};
+        head[2] = {f_.levels.empty() ? 0.f : 1.f, f_.inBackground(inLamp()), back, deeper()};
         s_.push(head);
         s_.push(tail);
         if (n > 0)
@@ -366,19 +368,20 @@ private:
         const float deep = lerp(s.before == State::Idle ? 11.f : 17.f, s.state == State::Idle ? 11.f : 17.f, turn)
                          * unit * std::max(life, .05f);
         const float open  = s.state == State::Awaiting ? turn : s.before == State::Awaiting ? 1 - turn : 0.f;
-        // The lamp over it while something is dimmed. Its light is wider than drop and words and
-        // fades far out.
+        // Two lamps over it while something is dimmed, one for the words and one for the drop. One
+        // for both would have to be so large that it lights the plate between the rows as well.
         const float above = (f_.level(i) - f_.quiet) / std::max(1 - f_.quiet, .01f);
         const float lamp  = f_.levels.empty() ? 0.f : sat(above) * life;
-        const float right = p.v[kWordsX] + p.v[kWordsW], left = kBrim * p.v[kR];
-        const float tall  = std::max(highOf(p.v[kName], p.v[kRow], p.v[kLines]) / 2, 1.1f * p.hh + 20);
-        const Vec4  pool{p.x + (right - left) / 2, p.y, (right + left) / 2 * kLampX, tall * kLampY};
+        const float half  = p.v[kWordsW] / 2;
+        const float rows  = tallOf(s, p) / 2;
+        // Where the rows are far apart its edge is softer.
+        const float spare = std::max(p.v[kCellH] / 2 - rows, 0.f);
+        const Vec4  pool{p.x + p.v[kWordsX] + half, p.y, half * kLampX, rows * kLampY + .1f * spare};
+        const Vec4  body{p.x, p.y, kBrim * p.v[kR] * kLampR, kBrim * p.hh * kLampR};
         // Without a lamp it has a shade over its words that keeps the light of the neighbours off
         // them. It ends over the drops at both sides, where nothing is to be read.
-        const float half = p.v[kWordsW] / 2;
-        const float rows = highOf(p.v[kName], p.v[kRow], p.v[kLines]) / 2;
-        const Vec4  cap{p.x + p.v[kWordsX] + half * .9f, p.y, half * kShadeX, rows * kShadeY + 20};
-        lamps_.push_back({pool, cap, lamp, life - lamp});
+        const Vec4 cap{p.x + p.v[kWordsX] + half * .9f, p.y, half * kShadeX, rows * kShadeY + 20};
+        lamps_.push_back({pool, body, cap, lamp, life - lamp});
 
         out[0] = {g.p.x, g.p.z, R, wet};
         out[1] = {deep, red(s, i) * life, open, smooth(.785f, .815f, q)};
@@ -388,11 +391,21 @@ private:
         out[4] = {top * 1.25f + deep * 1.25f + 2, lamp, wide, life};
         out[5] = pool;
         out[6] = cap;
+        out[7] = body;
         for (const Small& a : small)
             tail.push_back({a.x, a.z, a.r, a.h});
     }
 
-    // How bright the plate is at a point of it, from the dim level to 1: pools() in bg.hlsl.
+    // How high the words of a session are, with the lines that its name needs.
+    float tallOf(const Session& s, const Place& p) const
+    {
+        const int  most  = namesFor(p.v[kLines]);
+        const auto names = wrap(f_.g.metrics(), Font::SansSemi, p.v[kName], s.name, p.v[kWordsW], most);
+        return highOf(p.v[kName], p.v[kRow], p.v[kLines])
+             + (static_cast<float>(names.size()) - static_cast<float>(most)) * p.v[kName] * 1.06f;
+    }
+
+    // How bright the plate is at a point of it, 1 without dimming: pools() in bg.hlsl.
     float lightAt(V3 p) const
     {
         if (f_.levels.empty())
@@ -405,14 +418,18 @@ private:
         };
         float dark = 1, open = 1;
         for (const Lamp& l : lamps_) {
-            dark *= 1 - l.much * std::exp(-.5f * std::pow(r2(l.pool), 1.5f));
+            const float a = r2(l.pool), b = r2(l.body);
+            dark *= (1 - l.much * std::exp(-.2f * a * a)) * (1 - l.much * std::exp(-.2f * b * b));
             open *= 1 - l.shade * std::exp(-std::pow(r2(l.cap), 2.5f));
         }
-        return lerp(f_.quiet, 1, (1 - dark) * open) * lerp(1 - deeper(), 1, open);
+        return lerp(f_.quiet * (1 - deeper()), inLamp(), (1 - dark) * open);
     }
 
-    // How much darker than the dimmed table it is under a shade, so that light words stand out.
+    // How much darker than the rest of the dimmed picture the plate is away from the lamps. It is
+    // the palest thing in the picture, and light words have to stand out from it.
     float deeper() const { return kDeeper * (1 - f_.quiet); }
+    // The light in the middle of a lamp. What is more than 1 makes up for its soft edge.
+    float inLamp() const { return 1 + kLift * (1 - f_.quiet); }
 
     // Which ink the words of a session need, 1 for the dark one and 0 for the light one, and one
     // for all of them. In between is only while the light changes, see print().
@@ -623,8 +640,12 @@ private:
         const AtLevel level(g, f_.level(i));
         g.busy = s.state == State::Working;
 
-        const auto dye = [&](float r, float gn, float b, float cover = 1) { return ink(r, gn, b, cover * here); };
-        const Col  red = ink(.085f, 0, 0, here), body = dye(.002f, .003f, .004f);
+        // Deeper colors while something is dimmed, because a lamp is weaker at the ends of the lines.
+        const float deep = lerp(.5f, 1, sat((f_.quiet - .2f) / .8f));
+        const auto  dye  = [&](float r, float gn, float b, float cover = 1) {
+            return ink(r * deep, gn * deep, b * deep, cover * here);
+        };
+        const Col red = dye(.085f, 0, 0), body = dye(.002f, .003f, .004f);
 
         const auto  names = wrap(g.metrics(), Font::SansSemi, nameS, s.name, w, namesFor(at.v[kLines]));
         const float high  = static_cast<float>(names.size()) * nameS * 1.06f + stateS * 1.45f
@@ -719,7 +740,9 @@ private:
         const int tight = std::min(have, std::max(room - static_cast<int>(said.size()), 0));
         const int push  = msg ? std::max(calm - tight, 0) : 0;
         {
-            const AtLevel level(f_.g, f_.panelLevel(i));
+            // They lie in the same light as the name. Ink that is much weaker than that of the name
+            // could not be read there, so little of the difference is left.
+            const AtLevel level(f_.g, lerp(f_.level(i), f_.panelLevel(i), .1f));
             rows(p, s, y - moved * static_cast<float>(push) * line, w, rowS, line, std::max(calm, 0), push, gone, dye);
         }
         y += static_cast<float>(std::max(calm, 0)) * line + 2;
@@ -765,9 +788,7 @@ private:
               float gone, const Dye& dye) const
     {
         const auto first = s.rows.size() - static_cast<std::size_t>(n);
-        // With less light on them than on the rest of the session they are printed thinner.
-        const float thin = s.state == State::NeedsYou ? lerp(.80f, 1.f, sat((f_.g.level - .45f) / .55f)) : 1.f;
-        float       wait = 0;
+        float      wait  = 0;
         for (int k = 0; k < n; ++k) {
             const Row& r = s.rows[first + static_cast<std::size_t>(k)];
             // Lines that came together are typed one after the other.
@@ -783,7 +804,7 @@ private:
             const Col c = r.tone == Tone::Command ? dye(0, .001f, .006f)
                           : r.tone == Tone::Quiet ? dye(.009f, .009f, .008f)
                                                   : dye(.003f, .003f, .003f);
-            print(p, Font::Mono, size, p.at(0, y + static_cast<float>(k) * line), fade(c, cover * thin), r.text, w,
+            print(p, Font::Mono, size, p.at(0, y + static_cast<float>(k) * line), fade(c, cover), r.text, w,
                   share);
         }
     }
@@ -795,7 +816,7 @@ private:
     std::vector<Flying> flying_;
 
     struct Lamp {
-        Vec4  pool, cap;   // middle and size of light and shade in the still picture
+        Vec4  pool, body, cap;   // middle and size of both lights and the shade in the still picture
         float much = 0, shade = 0;
     };
     std::vector<Lamp> lamps_;

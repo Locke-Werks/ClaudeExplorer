@@ -150,10 +150,10 @@ float march(Drop d, uint s, float3 o, float3 v, float t0, float t1)
 
 // ---------------------------------------------------------------- plate
 
-// The light on the plate while something is dimmed: a lamp over every lit session, a shade
-// over every quiet one that keeps the lamps of its neighbours off its words, and 1 where
-// nothing reaches. lightAt() in look_meniscus.cpp is the same for the ink of the words, so
-// change both.
+// The light on the plate while something is dimmed: two lamps over every lit session, for its
+// words and its drop, and a shade over every quiet one that keeps the lamps of its neighbours
+// off its words. Where nothing reaches the plate is nearly dark. lightAt() in
+// look_meniscus.cpp is the same for the ink of the words, so change both.
 float pools(float2 g, uint count)
 {
     if (data[2].x < 0.5)
@@ -162,14 +162,16 @@ float pools(float2 g, uint count)
     float2 at   = float2(g.x, -g.y * sin(kPitch)) * k;
     float  dark = 1, open = 1;
     [loop] for (uint s = 0; s < count; s++) {
-        float4 pool = data[3 + s * 7 + 5], cap = data[3 + s * 7 + 6], much = data[3 + s * 7 + 4];
-        float2 q = (at - pool.xy) / pool.zw, c = (at - cap.xy) / cap.zw;
+        uint   j    = 3 + s * 8;
+        float4 much = data[j + 4], pool = data[j + 5], cap = data[j + 6], body = data[j + 7];
+        float2 q = (at - pool.xy) / pool.zw, b = (at - body.xy) / body.zw, c = (at - cap.xy) / cap.zw;
+        float  a = dot(q, q), e = dot(b, b);
         // Where lamps overlap they fill up what is missing, so it never gets too bright.
-        dark *= 1 - much.y * exp(-0.5 * pow(dot(q, q), 1.5));
+        dark *= (1 - much.y * exp(-0.2 * a * a)) * (1 - much.y * exp(-0.2 * e * e));
         // Even over the words, and gone at the next ones.
         open *= 1 - (much.w - much.y) * exp(-pow(dot(c, c), 2.5));
     }
-    return lerp(data[2].y, 1, 1 - (1 - dark) * open) * lerp(1 - data[2].w, 1, open);
+    return lerp(1 - data[2].w, data[2].y, (1 - dark) * open);
 }
 
 float3 plateColor(float2 g, float pe, float3 v, uint count, uint messages)
