@@ -2,7 +2,7 @@ include(Shaders)
 
 # look_<id>.cpp, and bg_<id>.hlsl for a look with a background of its own, whose
 # psBackground becomes kBg_<id>. The order in the menu is in looks.cpp.
-set(WETWARE_LOOKS "cortex;substrate;orrery;cerebrum;arcology;slipstream;ridgeline;abyss" CACHE STRING
+set(WETWARE_LOOKS "cortex;substrate;orrery;cerebrum;arcology;slipstream;ridgeline;abyss;classic" CACHE STRING
     "Which looks to build, for work on one of them")
 
 set(_sources looks.cpp)

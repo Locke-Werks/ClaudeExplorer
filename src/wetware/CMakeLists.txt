@@ -6,7 +6,7 @@
 #   feed     reads the sessions and publishes scenes
 #   draw     the canvas, places, panels, messages
 #   render   Direct3D 11
-#   looks    eight of them, on draw alone
+#   looks    nine of them, on draw alone
 #   stage    layouts, transitions and the clock of one picture
 #   host     the place behind the icons, monitors, swap chains
 #   pause    when nobody can see it

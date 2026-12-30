@@ -13,5 +13,6 @@ extern const Look kArcology;
 extern const Look kSlipstream;
 extern const Look kRidgeline;
 extern const Look kAbyss;
+extern const Look kClassic;
 
 } // namespace cx::wet

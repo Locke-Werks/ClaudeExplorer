@@ -30,6 +30,9 @@ std::span<const Look* const> looks()
 #ifdef WET_LOOK_abyss
         &kAbyss,
 #endif
+#ifdef WET_LOOK_classic
+        &kClassic,
+#endif
     };
     return all;
 }

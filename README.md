@@ -81,7 +81,7 @@ It is not marked as the latest release of this repository, because that is
 always Claude Explorer. The two install, update and uninstall separately, and
 each works with or without the other. Both can run at the same time.
 
-There are eight looks:
+There are nine looks:
 
 | | |
 |---|---|
@@ -93,6 +93,7 @@ There are eight looks:
 | Slipstream | the view down a tunnel, each session a lane that runs back an hour |
 | Ridgeline | mountain ranges, as high as the calls were dense |
 | Abyss | deep water, each session a glowing medusa |
+| Classic | the canvas of Claude Explorer: discs, boxes and links on black |
 
 In all of them red means a session is waiting for you, and the newest tool calls
 run at the top.
