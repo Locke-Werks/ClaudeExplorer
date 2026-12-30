@@ -418,7 +418,7 @@ public:
             spindle();
         for (Tape& a : tapes_) {
             const AtLevel level(g, f.level(a.index));
-            s.level = paperLevel(g.level);
+            s.level = paperLevel(g.level, a.form.pale);
             tape(a);
             s.level = g.level;
             print(a);
@@ -430,8 +430,10 @@ public:
     }
 
 private:
-    // Paper keeps more of its light than the print on it, or the print would drown.
-    static float paperLevel(float level) { return std::pow(level, .55f); }
+    // Light paper keeps more of its light than the dark print on it, or the print would drown.
+    // On dark paper it is the other way round: the pale print keeps more. `pale` from 0 to 1.
+    static float paperLevel(float level, float pale) { return std::pow(level, lerp(.55f, 1.f, pale)); }
+    static float printLevel(float level, float pale) { return std::pow(level, lerp(1.f, .78f, pale)); }
 
     static void grid(Form& m, int nu, int nv)
     {
@@ -775,7 +777,9 @@ private:
         // Dark print on paper, pale on what is dark or half see-through.
         const auto tone = [&](Col dark, Col pale) { return fade(mix(dark, pale, a.form.pale), a.words); };
         const Col  dark = tone(ink(.012f, .013f, .018f), ink(.80f, .82f, .85f));
-        const Col  mid  = tone(ink(.040f, .035f, .030f), ink(.52f, .54f, .56f));
+        // Little light is left for shades of the pale print: dimmed, all of it is equally pale.
+        const Col  mid  = tone(ink(.040f, .035f, .030f), mix(ink(.80f, .82f, .85f), ink(.52f, .54f, .56f), g.level));
+        const AtLevel level(g, printLevel(g.level, a.form.pale));
         const Col  call = fade(ink(.56f, .004f, .003f), a.words);
         g.busy          = q.state == State::Working;
 
@@ -898,9 +902,10 @@ private:
                 continue;
 
             const AtLevel level(g, agentLevel(f, i));
-            s.level          = paperLevel(g.level);
             const float n    = p->v[Slot];
             const bool  on   = q.running && q.life.goneMs == 0;
+            // The small dark print of a running strip needs lighter paper than a tape does.
+            s.level          = on ? std::pow(g.level, .12f) : paperLevel(g.level, 1);
             const bool  tail = more > 0 && std::lround(n) == lowest;
             const Text  text = joined(q.type, "  ", q.task);
             const Text  rest = tail ? moreText(more) : Text();
@@ -946,6 +951,7 @@ private:
             if (words <= 0)
                 continue;
 
+            const AtLevel print(g, printLevel(g.level, on ? 0.f : 1.f));
             const Col   c0 = fade(on ? ink(.02f, .02f, .024f) : ink(.60f, .60f, .61f), words);
             const float room = (xb - xa - 20) * kk;
             const V3    o    = seen(dist_, xa + 12, yy + 5, z) + V3{0, 0, -2.5f};
