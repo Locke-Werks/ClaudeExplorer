@@ -300,6 +300,12 @@ Mat small(Mat m)
     m.shadow = false;
     return m;
 }
+// Of the cabinet and not of a drawer: it lies in the dark behind the stream.
+Mat fixed(Mat m)
+{
+    m.p[3] = 1;
+    return m;
+}
 
 // Ink cannot get darker than black, so paper with words on it loses less light than the
 // drawer around it, and keeps some when all is dimmed.
@@ -747,11 +753,11 @@ void drawCabinet(Frame& f, const Rest& rest, const Sheet& sheet, const Grid& gr,
 {
     Solids&     s    = f.g.solids;
     const float wide = 1.3f * f.W + 200, u = gr.u;
-    Mat         m    = wood(.62f, .2f);
+    Mat         m    = fixed(wood(.62f, .2f));
     m.kind           = 4;
     m.shadow         = false;
     s.box({0, 0, kWall + 34}, Axes{}, wide, 3000, 30, 2, m, true);
-    Mat rail = wood(.95f, .6f), stile = wood(.95f, .8f, 1);
+    Mat rail = fixed(wood(.95f, .6f)), stile = fixed(wood(.95f, .8f, 1));
     rail.kind = stile.kind = 4;
 
     const int columns = static_cast<int>(gr.columns + .5f), rows = static_cast<int>(gr.rows + .5f);
@@ -775,14 +781,14 @@ void drawCabinet(Frame& f, const Rest& rest, const Sheet& sheet, const Grid& gr,
             const V3 seen = rest.on(q);
             if (std::fabs(seen.x) > f.W / 2 + kHalf * u * 1.2f)
                 continue;
-            Mat w  = wood(.80f, h01(static_cast<std::uint64_t>(r * 7 + i + 90)));
+            Mat w  = fixed(wood(.80f, h01(static_cast<std::uint64_t>(r * 7 + i + 90))));
             w.kind = 4;
             s.box(q - kZ * 4, Axes{}, kHalf * u, kHigh / 2 * u, 12, 6, w, true);
             // None behind the stream of calls, and nothing that shines among the icons.
             const float reach = 90 * u;
             if ((seen.y < sheet.top + reach && seen.x < f.W * .27f + reach) || seen.x - reach < -f.W * .425f)
                 continue;
-            const Mat b = brass(.3f);
+            const Mat b = fixed(brass(.3f));
             s.box(q - kZ * 18, Axes{}, 62 * u, 25 * u, 2.5f * u, 2 * u, small(b));
             s.cylinder(q - kZ * 30 - kY * (3 * u), Axes{}.turned(kZ, kPi / 2), 17 * u, 50 * u, 16 * u, b, true);
         }
@@ -795,9 +801,9 @@ void drawCabinet(Frame& f, const Rest& rest, const Sheet& sheet, const Grid& gr,
               small({.color = {.004f, .003f, .003f, 1}, .rough = 1}));
         for (const float side : {-1.f, 1.f}) {
             s.box(q + V3{0, side * (kHigh / 2 + 7 + e / 2) * v, -4}, Axes{}, (kHalf + 7 + e) * v, e / 2 * v, 9, 4,
-                  small(wood(1.15f, .1f * side + .5f)));
+                  small(fixed(wood(1.15f, .1f * side + .5f))));
             s.box(q + V3{side * (kHalf + 7 + e / 2) * v, 0, -4}, Axes{}, e / 2 * v, (kHigh / 2 + 7) * v, 9, 4,
-                  small(wood(1.15f, .2f * side + .7f, 1)));
+                  small(fixed(wood(1.15f, .2f * side + .7f, 1))));
         }
     }
 }
@@ -951,6 +957,7 @@ void lightRoom(Frame& f)
     l.box[1]    = {norm({-.75f, -.10f, -.65f}), .28f, {.30f, .42f, .60f, 0}, .25f};
     l.p[0]      = f.W / 2 + 30;    // where its light ends on the wall
     l.p[1]      = f.H / 2 + 226;
+    l.p[2]      = LayoutTask::kStreamH * f.layout.ui;
 
     // The cone of the lamp, and dust in it.
     for (int i = 0; i < 3; ++i) {

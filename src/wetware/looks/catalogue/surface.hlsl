@@ -10,6 +10,15 @@ float3 walnut(float along, float across, float depth, float seed, out float fine
     return c * (1 - 0.45 * pores);
 }
 
+// How much of the lamp reaches the cabinet behind the stream of calls. The stream stands
+// still on the screen while the camera swings, so this does too.
+float besideStream(float2 px)
+{
+    float  high = studio[0].z;   // of the stream, in pixels
+    float2 far  = max(float2(px.x - 0.60 * view.x, px.y - 0.92 * high) / float2(0.50 * view.x, 1.35 * high), 0);
+    return lerp(0.30, 1, smoothstep(0, 1, length(far)));
+}
+
 void surface(inout Surf s, In i)
 {
     int k = (int)(s.kind + 0.5);
@@ -42,5 +51,14 @@ void surface(inout Surf s, In i)
         float g = n3(float3(i.L.x * 0.05, i.L.y * 1.6, i.L.z * 1.6)), t = fbm(i.L * 0.05 + s.prm.x * 40);
         s.color = lerp(s.color, float3(0.24, 0.155, 0.07), smoothstep(0.45, 0.8, t) * 0.7);
         s.rough = 0.22 + 0.14 * g + 0.25 * smoothstep(0.5, 0.8, t);
+    }
+    // Wood and brass of the cabinet itself, not of the open drawers.
+    [branch] if (k != 2 && k != 5 && s.prm.w > 0.5) {
+        float on = besideStream(i.pos.xy);
+        // As a dark metal it has no gloss either: joints and edges go down with the rest.
+        s.color *= on;
+        s.metal = lerp(1, s.metal, on);
+        s.rough = lerp(1, s.rough, on);
+        s.ao *= on;
     }
 }
