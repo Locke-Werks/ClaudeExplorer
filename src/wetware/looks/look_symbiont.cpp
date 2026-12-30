@@ -33,6 +33,9 @@ constexpr Col kLiving{.42f, 1.f, .22f, 1};    // light of a working organ
 constexpr Col kDusk{.42f, .30f, 1.f, 1};      // of a resting one
 constexpr Col kCalmLight{.10f, .62f, .72f, 1};// waiting on its background work
 constexpr Col kInk{.90f, .95f, .90f, 1};      // names
+// Of a line of text, not of light: kRed itself is too dark to read at this size.
+constexpr Col kRedInk{1.7f, .17f, .145f, 1};
+const Text    kNoText;
 constexpr Col kSulfur{1.f, .74f, .10f, 1};    // failures. Never red
 constexpr Col kAmber{1.f, .62f, .12f, 1};     // task lists
 constexpr Col kSpark{1.f, .92f, .62f, 1};     // messages and results
@@ -76,6 +79,8 @@ private:
     Curve way(V3 from, V3 to, float bend, int session) const;
     void  later(std::function<void()> words) { words_.push_back({g_.level, std::move(words)}); }
     void  names();
+    float backing(Font font, float size, V3 at, const Text& text, float most, float amount, bool header = false);
+    void  shadows(bool above);
     void  messages();
     void  moments();
     Emitter motes(const Beat& b, V3 at, Col c, int count, float life) const;
@@ -93,6 +98,13 @@ private:
     std::vector<std::vector<Area>> texts_;
     // All text, drawn last and in front of the solids, at the level of its body.
     std::vector<std::pair<float, std::function<void()>>> words_;
+    // What lies behind a line of text sinks into shadow.
+    struct Shadow {
+        V3    c;
+        float hw, hh, amount;
+        bool  header;
+    };
+    std::vector<Shadow> shadows_;
 };
 
 void Picture::light()
@@ -360,7 +372,7 @@ void Picture::nodes()
                 const float       x = p->x + p->v[kNodeTextX], y = p->y + p->v[kNodeTextY], w = p->v[kNodeTextW];
                 const float in = ease((seen - .35f) / .3f) * o.here;
                 // With its alpha: ink that only gets darker ends as black letters on the flesh.
-                Col c = mix(kInk, nodeHue(n.kind), .4f) * (.82f * in), pale = kInk * (.6f * in);
+                Col c = mix(kInk, nodeHue(n.kind), .4f) * (.82f * in), pale = kInk * (.7f * in);
                 c.a    = in;
                 pale.a = in;
                 // Nearly everything here has a title, so of a quiet session they fade sooner.
@@ -371,6 +383,9 @@ void Picture::nodes()
                         g_.text(Font::Body, kTitleSize, {x + done + kTitleGap, y, 0}, kX, kY, pale,
                                 n.object, w - done - kTitleGap);
                 });
+                const float done = backing(Font::SansSemi, kTitleSize, {x, y, 0}, n.name, w, in) + kTitleGap;
+                if (done + 12 < w)
+                    backing(Font::Body, kTitleSize, {x + done, y, 0}, n.object, w - done, in);
                 const Area area = titleArea(*p);
                 g_.claim(area.middle(), kX, kY, area.w() / 2, area.h() / 2);
             }
@@ -385,6 +400,29 @@ void Picture::nodes()
     }
 }
 
+// Before the text itself is drawn. Gives its width.
+float Picture::backing(Font font, float size, V3 at, const Text& text, float most, float amount, bool header)
+{
+    const float w = text.empty() ? 0 : std::min(most, g_.widthOf(font, size, text.str()));
+    if (w > 0 && amount > .01f)
+        shadows_.push_back({at + V3{w / 2, -.3f * size, 0}, w / 2 + 5, .6f * size, amount, header});
+    return w;
+}
+
+// Twice: wide and behind the bodies, so that the tissue sinks away and the nodes stay as
+// they are, and close to the line and in front of all, for the cords that cross it.
+void Picture::shadows(bool above)
+{
+    for (const Shadow& s : shadows_)
+        if (above) {
+            // Two of them, a narrow and a wide one, or the edge would show as that of a box.
+            g_.shade(s.c, s.hw, s.hh, s.header ? 13.f : 8.f, (s.header ? .84f : .80f) * s.amount);
+            g_.shade(s.c, s.hw - 4, .5f * s.hh, s.header ? 34.f : 24.f, (s.header ? .84f : .80f) * s.amount);
+        } else {
+            g_.shade(s.c + V3{0, 0, 14}, s.hw, s.hh, s.header ? 48.f : 32.f, (s.header ? .55f : .40f) * s.amount);
+        }
+}
+
 void Picture::names()
 {
     for (std::size_t i = 0; i < organs_.size(); ++i) {
@@ -393,19 +431,24 @@ void Picture::names()
             continue;
         const AtLevel level(g_, f_.level(static_cast<int>(i)));
         const Place&  p = *o.place;
-        g_.busy  = o.s->state == State::Working;
-        g_.still = true;
         const float x = p.x + p.v[kNameX], y = p.y + p.v[kNameY], w = p.v[kNameW], size = p.v[kNameSize];
-        const bool  red = o.s->state == State::NeedsYou;
-        g_.text(Font::Head, size, {x, y, 0}, kX, kY, kInk * .95f, o.s->name, w);
-        g_.text(Font::Body, kStateSize, {x, y + kStateLine, 0}, kX, kY, red ? kRed : kInk * .6f, stateLine(*o.s, f_.now), w);
+        const bool  red = o.s->state == State::NeedsYou, busy = o.s->state == State::Working;
+        const Text  state = stateLine(*o.s, f_.now);
         // The one line of running text: what it wants, or the last thing on its terminal.
-        const Text& last = red ? o.s->attention : o.s->rows.empty() ? o.s->activity : o.s->rows.back().text;
-        if (red || o.s->state == State::Working)
-            g_.text(Font::Body, kTitleSize, {x, y + 2 * kStateLine, 0}, kX, kY, kInk * (red ? .8f : .55f), last, w);
+        const Text& last = !red && !busy ? kNoText : red ? o.s->attention : o.s->rows.empty() ? o.s->activity : o.s->rows.back().text;
+        backing(Font::Head, size, {x, y, 0}, o.s->name, w, o.here, true);
+        backing(Font::Body, kStateSize, {x, y + kStateLine, 0}, state, w, o.here, true);
+        backing(Font::Body, kTitleSize, {x, y + 2 * kStateLine, 0}, last, w, o.here, true);
+        later([this, &o, &last, state, x, y, w, size, red, busy] {
+            g_.busy  = busy;
+            g_.still = true;
+            g_.text(Font::Head, size, {x, y, 0}, kX, kY, kInk * .95f, o.s->name, w);
+            g_.text(Font::Body, kStateSize, {x, y + kStateLine, 0}, kX, kY, red ? kRedInk : kInk * .7f, state, w);
+            g_.text(Font::Body, kTitleSize, {x, y + 2 * kStateLine, 0}, kX, kY, kInk * (red ? .85f : .65f), last, w);
+            g_.busy = g_.still = false;
+        });
         const Area area = nameArea(p);
         g_.claim(area.middle(), kX, kY, area.w() / 2, area.h() / 2);
-        g_.busy = g_.still = false;
     }
 }
 
@@ -439,12 +482,15 @@ void Picture::buds()
         const Place* p = f_.layout.panel(a.key);
         if (!p || a.life.goneMs || p->v[kBudLines] <= 0)
             continue;
-        later([this, &a, p] {
-            const V3    at{p->x + p->v[kBudTextX], p->y + p->v[kBudTextY], 0};
-            const Text& top = a.type.empty() ? a.task : a.type;
+        const V3    at{p->x + p->v[kBudTextX], p->y + p->v[kBudTextY], 0};
+        const Text& top = a.type.empty() ? a.task : a.type;
+        backing(Font::SansSemi, kTitleSize, at, top, p->v[kBudTextW], 1);
+        if (p->v[kBudLines] > 1 && !a.type.empty())
+            backing(Font::Body, kTitleSize, at + kY * kBudLine, a.task, p->v[kBudTextW], 1);
+        later([this, &a, &top, at, p] {
             g_.text(Font::SansSemi, kTitleSize, at, kX, kY, mix(kInk, kLiving, .35f) * .85f, top, p->v[kBudTextW]);
             if (p->v[kBudLines] > 1 && !a.type.empty())
-                g_.text(Font::Body, kTitleSize, at + kY * kBudLine, kX, kY, kInk * .62f, a.task, p->v[kBudTextW]);
+                g_.text(Font::Body, kTitleSize, at + kY * kBudLine, kX, kY, kInk * .7f, a.task, p->v[kBudTextW]);
         });
         const Area area = budArea(*p);
         g_.claim(area.middle(), kX, kY, area.w() / 2, area.h() / 2);
@@ -470,13 +516,16 @@ void Picture::tasks()
         pod(s_, at, p->v[kBudR] * here, Axes{}.turned(kZ, .25f * (seed - .5f)), static_cast<int>(t.items.size()), t.done, l);
         if (t.life.goneMs || p->v[kBudLines] <= 0)
             continue;
-        later([this, &t, p] {
-            const auto active = std::find_if(t.items.begin(), t.items.end(),
-                                             [](const Todo& i) { return i.state == TodoState::Active; });
-            const V3   text{p->x + p->v[kBudTextX], p->y + p->v[kBudTextY], 0};
+        const auto active = std::find_if(t.items.begin(), t.items.end(),
+                                         [](const Todo& i) { return i.state == TodoState::Active; });
+        const V3   text{p->x + p->v[kBudTextX], p->y + p->v[kBudTextY], 0};
+        backing(Font::SansSemi, kTitleSize, text, doneText(t), p->v[kBudTextW], here);
+        if (p->v[kBudLines] > 1 && active != t.items.end())
+            backing(Font::Body, kTitleSize, text + kY * kBudLine, active->text, p->v[kBudTextW], here);
+        later([this, &t, active, text, p] {
             g_.text(Font::SansSemi, kTitleSize, text, kX, kY, mix(kInk, kAmber, .5f) * .85f, doneText(t), p->v[kBudTextW]);
             if (p->v[kBudLines] > 1 && active != t.items.end())
-                g_.text(Font::Body, kTitleSize, text + kY * kBudLine, kX, kY, kInk * .62f, active->text, p->v[kBudTextW]);
+                g_.text(Font::Body, kTitleSize, text + kY * kBudLine, kX, kY, kInk * .7f, active->text, p->v[kBudTextW]);
         });
         const Area area = budArea(*p);
         g_.claim(area.middle(), kX, kY, area.w() / 2, area.h() / 2);
@@ -684,12 +733,14 @@ void Picture::draw()
     tasks();
     moments();
     messages();
+    names();
+    shadows(false);
     const std::size_t from = g_.inst.size();
+    shadows(true);
     for (const auto& [level, words] : words_) {
         const AtLevel at(g_, level);
         words();
     }
-    names();
     g_.overlay(from);
 }
 

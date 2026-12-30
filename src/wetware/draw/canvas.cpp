@@ -258,6 +258,24 @@ void Canvas::glow(V3 c, float r, Col col, float power, float squash)
     push(i);
 }
 
+void Canvas::shade(V3 c, float hw, float hh, float soft, float amount)
+{
+    // A glow in nine parts: its four quarters at the corners, stretched in between.
+    const float x[] = {-hw - soft, -hw, hw, hw + soft}, y[] = {-hh - soft, -hh, hh, hh + soft};
+    const float at[] = {-1, 0, 0, 1};
+    for (std::size_t j = 0; j < 3; ++j)
+        for (std::size_t k = 0; k < 3; ++k) {
+            Inst i = shape(Shape::Glow);
+            i.o    = c + V3{x[k], y[j], 0};
+            i.u    = {x[k + 1] - x[k], 0, 0};
+            i.v    = {0, y[j + 1] - y[j], 0};
+            corners(i, at[k], at[j], at[k + 1], at[j + 1]);
+            i.col    = {0, 0, 0, amount};
+            i.prm[0] = 1.7f;
+            push(i);
+        }
+}
+
 void Canvas::quad(V3 o, V3 u, V3 v, Col col, float a00, float a10, float a01, float a11, float occ)
 {
     Inst i = shape(Shape::Quad);

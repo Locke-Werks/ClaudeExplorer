@@ -31,6 +31,7 @@ set(WETWARE_LINK_test_render  wet_render)
 set(WETWARE_LINK_test_solids  wet_render)
 set(WETWARE_LINK_test_looks   wet_looks)
 set(WETWARE_LINK_test_symbiont wet_looks)
+set(WETWARE_LINK_test_symbiont_text wet_looks wet_stage wet_render)
 # It calls the parts of that look, which are only there when the look is built.
 if(NOT "symbiont" IN_LIST WETWARE_LOOKS)
     list(FILTER _tests EXCLUDE REGEX "test_symbiont")

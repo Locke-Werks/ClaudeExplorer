@@ -10,6 +10,7 @@
 //
 // Software rendering, unless --gpu is given. --bench N then draws N frames and
 // prints the time on the card. --flicker measures a series and writes no pictures.
+// --contrast says how well the text of the last picture stands out from what is behind it.
 // --burst puts many big events into one second of a made-up scene. --message 0,2 lets
 // the first session of any scene send the third a message at 2 s, and --arrival 1 lets
 // the second one open at 0.5 s. --past makes the message one that was missed.
@@ -19,6 +20,7 @@
 // those of NodeKind and EventKind. --quiet has two sessions that wait since long, --wait
 // one that turned to NeedsYou half a second before --t 0.
 // --crop 400,300,600,400 writes only that part of the picture.
+#include "contrast.h"
 #include "scenes.h"
 
 #include "feed/feed.h"
@@ -54,7 +56,7 @@ struct Options {
     int          madeUp = -1, W = 2940, H = 1848, frames = 1, bench = 0;
     float        ui = 1;
     double       t = 0, step = 1.0 / 60;
-    bool         live = false, gpu = false, check = false, light = false, flicker = false, burst = false, past = false, dim = false;
+    bool         live = false, gpu = false, check = false, light = false, contrast = false, flicker = false, burst = false, past = false, dim = false;
     double       liveSeconds = 3;
     int          arrival = -1, from = -1, to = -1;
     bool         kinds = false, quiet = false, wait = false;
@@ -83,6 +85,7 @@ bool parse(int argc, wchar_t** argv, Options& o)
         else if (a == L"--gpu") o.gpu = true;
         else if (a == L"--check") o.check = true;
         else if (a == L"--light") o.light = true;
+        else if (a == L"--contrast") o.contrast = true;
         else if (a == L"--flicker") o.flicker = true;
         else if (a == L"--burst") o.burst = true;
         else if (a == L"--past") o.past = true;
@@ -366,7 +369,7 @@ int wmain(int argc, wchar_t** argv)
         std::fprintf(stderr, "wetshot --look <id> (--made-up <n> [--burst] | --kinds | --kind <n>[-<m>] | "
                              "--event <n> | --quiet | --wait | --scene <file> | --live) "
                              "[--size WxH] [--crop x,y,w,h] [--ui 1.5] [--t s] [--frames n --step s] [--gpu "
-                             "[--bench n]] [--check] [--light] [--flicker] [--dim] --out <png>\n");
+                             "[--bench n]] [--check] [--light] [--contrast] [--flicker] [--dim] --out <png>\n");
         return 2;
     }
     const Look* look = findLook(o.look);
@@ -504,6 +507,23 @@ int wmain(int argc, wchar_t** argv)
             return 1;
         if (renderer->gpuMs() > 0)
             gpu.push_back(renderer->gpuMs());
+        if (o.contrast && i == n - 1) {
+            const Canvas              bare = check::withoutLetters(g);
+            std::vector<std::uint8_t> behind;
+            if (!renderer->renderToPixels({bare, shown.style, shown.look->background, t, o.W, o.H, 0, 0, shown.look->shaders}, behind))
+                return 1;
+            const auto all = check::contrastOf(g, shown.style, behind, o.W, o.H, static_cast<float>(o.H) / 1300);
+            for (const int header : {1, 0}) {
+                std::vector<check::TextContrast> some;
+                std::copy_if(all.begin(), all.end(), std::back_inserter(some), [&](const auto& c) { return c.header == (header == 1); });
+                if (some.empty())
+                    continue;
+                std::printf("%s: %zu, worst %.2f, a tenth below %.2f, median %.2f\n", header ? "headers" : "titles",
+                            some.size(), some[0].worst, some[some.size() / 10].worst, some[some.size() / 2].worst);
+                for (std::size_t k = 0; k < std::min<std::size_t>(some.size(), 6); ++k)
+                    std::printf("   %.2f at %.0f, %.0f%s\n", some[k].worst, some[k].x, some[k].y, some[k].red ? " red" : "");
+            }
+        }
         if (o.flicker)
             flicker.add(pixels);
         if (!o.bench && !o.flicker &&

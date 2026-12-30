@@ -27,6 +27,8 @@ There are no panels and no stream of calls at the top: each call is a node where
 
 **A spore's place** follows from its age and key alone, `sporeAt()`: the distance from the organ grows with the age, evenly by area, and the angle comes from the key. So the hour drifts outward like growth rings, and no layout is needed for it.
 
+**Text.** What lies behind a line of text sinks into shadow with a soft edge (`Canvas::shade`): the tissue widely, and stalks and cords only where they pass the line. Headers get more of it than titles. The state line of a session that needs the user is in a lighter red, since pure red reaches a contrast of 5.3 on black at best. `test_symbiont_text.cpp` holds the contrast of the worst letter of every text at its worst spot to at least 7 for headers and 4.5 for the rest, by the formula of WCAG 2. `wetshot --contrast` prints it for any scene.
+
 ## Course of a node
 
 | Time | What happens |
@@ -202,7 +204,9 @@ On an RTX 4090 at 2940x1848, with about 25 percent other load on the card:
 | 9 sessions | 1.4 ms | 2.4 ms | 1.6 ms |
 | 14 sessions, 3286 nodes | 1.5 to 1.8 ms | 2.4 to 3.3 ms | 2.2 ms |
 
-The median is within the budget of 2 ms, the 95th percentile is not from five sessions on. Part of that is the other load: Cortex went from 0.95 to 1.7 ms in the same runs. Memory on the card is about 325 MB. The first picture takes about 110 ms, in which the forms are made. Lamps and ambient occlusion are off: they cost more than a millisecond and could not be told apart in a comparison. If it has to become cheaper, the organs and the tissue are the largest parts.
+With less other load, and with the shadows behind the text, three short runs with 14 sessions gave a median of 1.7 to 1.8 ms and a 95th percentile of 1.8 to 2.1 ms, at 2.7 ms to build a frame.
+
+In the table the median is within the budget of 2 ms, the 95th percentile is not from five sessions on. Part of that is the other load: Cortex went from 0.95 to 1.7 ms in the same runs. Memory on the card is about 325 MB. The first picture takes about 110 ms, in which the forms are made. Lamps and ambient occlusion are off: they cost more than a millisecond and could not be told apart in a comparison. If it has to become cheaper, the organs and the tissue are the largest parts.
 
 ## Not shown
 

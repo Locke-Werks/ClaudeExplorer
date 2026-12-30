@@ -270,6 +270,9 @@ public:
     void arc(V3 c, V3 ux, V3 uy, float r, float w, float a0, float a1, Col col, float dashes = 0,
              float duty = 0.5f);
     void glow(V3 c, float r, Col col, float power = 2.5f, float squash = 1);
+    // Darkness with a soft edge: takes `amount` of the light of what lies below the box
+    // around `c`, and less and less over `soft` outside of it.
+    void shade(V3 c, float hw, float hh, float soft, float amount);
     // A parallelogram from corner `o`. Light at o, o+u, o+v and o+u+v.
     void quad(V3 o, V3 u, V3 v, Col col, float a00, float a10, float a01, float a11, float occ);
     void line(V3 a, V3 b, float wa, float wb, Col col, float aa = 1, float ab = 1, float dash = 0);
