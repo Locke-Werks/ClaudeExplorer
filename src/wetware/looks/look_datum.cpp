@@ -186,8 +186,8 @@ struct Mood {
 Mood moodOf(State s)
 {
     const bool idle = s == State::Idle, open = s == State::Awaiting;
-    return {depthOf(s), idle ? .50f : open ? .60f : 1.f, open ? 1.f : 0.f, s == State::NeedsYou ? 1.f : 0.f,
-            idle ? hex(0x4a4c4e) : hex(0x595c5f)};
+    return {depthOf(s), idle ? .64f : open ? .74f : 1.f, open ? 1.f : 0.f, s == State::NeedsYou ? 1.f : 0.f,
+            idle ? hex(0x3c3e40) : hex(0x45494c)};
 }
 
 struct Shared {
@@ -277,11 +277,11 @@ Pens pensFor(const Plate& p, float level)
         return fade(ink(lerp(c.r, up, deep), lerp(c.g, up, deep), lerp(c.b, up * .98f, deep)), p.words);
     };
     Pens q;
-    q.white = pen({.95f * l, .95f * l, .93f * l, 1}, .95f);
-    q.soft  = pen({lerp(.64f * l, .86f, r), lerp(.65f * l, .74f, r), lerp(.65f * l, .71f, r), 1}, .86f);
-    q.dim   = pen({lerp(.42f * l + .05f, .80f, r), lerp(.43f * l + .05f, .62f, r), lerp(.44f * l + .05f, .59f, r), 1},
-                  .74f);
-    q.amber = fade(ink(1.0f, .50f, .06f), p.words);
+    // The weakest of them still has to stand 4.5 to 1 against the metal in full light.
+    q.white = pen({l, l, .98f * l, 1}, 1);
+    q.soft  = pen({lerp(.80f * l, .92f, r), lerp(.81f * l, .82f, r), lerp(.81f * l, .79f, r), 1}, .88f);
+    q.dim   = pen({lerp(.71f * l, .88f, r), lerp(.72f * l, .73f, r), lerp(.73f * l, .70f, r), 1}, .78f);
+    q.amber = fade(ink(1.0f, .68f, .13f), p.words);
     return q;
 }
 
@@ -351,6 +351,11 @@ struct Plan {
 };
 constexpr float kPitch = 19.5f;
 
+void countRows(Plan& q)
+{
+    q.rows = q.kind == Plan::Name || q.last < q.first ? 0 : static_cast<int>((q.last - q.first) / kPitch) + 1;
+}
+
 Plan planFor(float h)
 {
     Plan q;
@@ -366,9 +371,7 @@ Plan planFor(float h)
             q.kind = Plan::Name;
     }
     q.last = h - foot;
-    q.rows = q.kind == Plan::Name ? 0 : std::max(0, static_cast<int>((q.last - q.first) / kPitch) + 1);
-    if (q.last < q.first)
-        q.rows = 0;
+    countRows(q);
     return q;
 }
 
@@ -425,7 +428,7 @@ void plate(Frame& f, Solids& s, const Shared& all, int i)
         return;
     f.g.busy = q.state == State::Working;
     Hand        d(f, s, p);
-    const Plan  plan = planFor(p.h);
+    Plan        plan = planFor(p.h);
     const float R = p.w - plan.pad, L = plan.pad;
     const float red = p.m.red;
     const bool  full = plan.kind == Plan::Full, compact = plan.kind == Plan::Compact, low = plan.kind == Plan::Low;
@@ -436,7 +439,7 @@ void plate(Frame& f, Solids& s, const Shared& all, int i)
 
     // ---- the metal
     if (p.m.open < .995f) {
-        const Col face{lerp(p.m.face.r, .34f, red), lerp(p.m.face.g, .012f, red), lerp(p.m.face.b, .010f, red), 1};
+        const Col face{lerp(p.m.face.r, .29f, red), lerp(p.m.face.g, .012f, red), lerp(p.m.face.b, .010f, red), 1};
         const V3  c{p.place->x * flat(p.body), p.place->y * flat(p.body), p.body};
         s.box(c, p.a, p.w / 2 * p.k, p.h / 2 * p.k, kThick, 5, {.color = face, .rough = .55f, .kind = 1}, true);
     }
@@ -454,19 +457,6 @@ void plate(Frame& f, Solids& s, const Shared& all, int i)
         }
     }
 
-    // ---- head: name, state, since when. Nothing beside the state while it works.
-    const bool  rests = q.state == State::NeedsYou || q.state == State::Idle;
-    const bool  told  = q.state == State::Awaiting && !q.awaits.empty() && p.w < 640;   // the line below says it
-    const float big   = full ? 20.f : 17.f;
-    const Text  since = rests && q.lastMs ? agoText(f.now - q.lastMs) : Text{};
-    const Text  word  = told ? Text{} : stateWord(q);
-    const float w0    = d.width(Font::Din, big, since), gap = w0 > 0 ? 9.f : 0.f;
-    const float w1    = d.width(Font::DinLight, big, word);
-    d.text(Font::Din, plan.name, L, plan.nameY, head.white, q.name, R - L - w0 - gap - w1 - 22);
-    d.text(Font::DinLight, big, R - w0 - gap - w1, plan.nameY - 1, red > .5f ? head.white : head.soft, word);
-    d.text(Font::Din, big, R - w0, plan.nameY - 1, head.white, since);
-
-    float           taken  = 0;
     const Conflict* shared = nullptr;
     int             others = 0;
     const auto      across = [&](const Conflict& c) -> const Session& {
@@ -480,6 +470,62 @@ void plate(Frame& f, Solids& s, const Shared& all, int i)
         else
             shared = &c;
     }
+
+    // The lowest plates have room for one line below the name. A question that needs more
+    // gets two smaller ones, and the note about a shared file moves up beside the name.
+    const bool asks = q.state == State::NeedsYou && !q.attention.empty();
+    const bool squeezed =
+        asks && plan.kind == Plan::Name && p.h < 108 &&
+        d.width(Font::DinLight, plan.line, q.attention) > (R - L) * (shared ? .40f : 1.f) - (shared ? 27.f : 2.f);
+    if (squeezed) {
+        plan.name  = 19;
+        plan.line  = 14.5f;
+        plan.nameY = 22;
+        plan.lineY = 39;
+        plan.rule  = 46;
+    }
+
+    // ---- head: name, state, since when. Nothing beside the state while it works.
+    const bool  rests = q.state == State::NeedsYou || q.state == State::Idle;
+    const bool  told  = q.state == State::Awaiting && !q.awaits.empty() && p.w < 640;   // the line below says it
+    const float big   = full ? 20.f : 17.f;
+    const Text  since = rests && q.lastMs ? agoText(f.now - q.lastMs) : Text{};
+    const float w0    = d.width(Font::Din, big, since), gap = w0 > 0 ? 9.f : 0.f;
+    // The red plate says by itself that it waits, so there the words give way to the name.
+    const float spare = R - L - w0 - gap - 22 - d.width(Font::DinLight, big, stateWord(q));
+    const bool  tight = squeezed || (q.state == State::NeedsYou && d.width(Font::Din, plan.name, q.name) > spare);
+    const Text  word  = told || tight ? Text{} : stateWord(q);
+    const float w1    = d.width(Font::DinLight, big, word);
+
+    float taken = 0;
+    // What a session asks is the most important text there is. It takes as many lines as it
+    // needs: the rows of the terminal give way first, then the figures below them.
+    std::vector<Text> asked;
+    float             noteY = plan.lineY;
+    bool              bare  = false;
+    const float       below = plan.line * (squeezed ? 1.12f : 1.25f);
+    if (asks) {
+        const float room = R - L;
+        const bool  own  = shared && !squeezed && d.width(Font::DinLight, plan.line, q.attention) > room * .40f - 27;
+        const auto  fit  = [&](float bottom) {
+            return std::max(1, 1 + static_cast<int>((bottom - plan.rule) / below)) - (own ? 1 : 0);
+        };
+        const int need = static_cast<int>(
+            wrap(f.g.metrics(), Font::DinLight, plan.line, q.attention, room - 2, 99).size());
+        int       most = fit(p.h - (full ? 172.f : compact ? 94.f : low ? 48.f : 18.f));
+        if (low && need > most) {
+            bare = true;
+            most = fit(p.h - 18);
+        }
+        asked = wrap(f.g.metrics(), Font::DinLight, plan.line, q.attention, room - 2, std::max(most, 2));
+        const float down = below *static_cast<float>(static_cast<int>(asked.size()) - 1 + (own ? 1 : 0));
+        noteY += down;
+        plan.rule += down;
+        plan.first += down;
+        countRows(plan);
+        if (bare)
+            plan.rows = 0;
+    }
     if (shared) {
         const Text who = joined(label(Label::AlsoChangedBy), " ", across(*shared).name);
         // On a narrow plate only who it was.
@@ -488,23 +534,38 @@ void plate(Frame& f, Solids& s, const Shared& all, int i)
         // The count has its room first: names may be shortened, a number may not.
         const Text  rest = others > 0 ? moreText(others) : Text{};
         const float w3   = others > 0 ? d.width(Font::Din, size, rest) + 8 : 0.f;
-        const float most = (R - L) * (slim ? .60f : .52f) - w3;
+        const float end  = squeezed ? R - w0 - gap : R;
+        const float most = (R - L) * (squeezed ? .46f : slim ? .60f : .52f) - w3;
+        if (squeezed)
+            noteY = plan.nameY - 1;
         const float w2   = slim ? 0 : std::min(d.width(Font::Din, size, shared->name), most * .45f);
         const float w    = std::min(d.width(Font::DinLight, size, who), most - w2 - 7);
         if (!slim)
-            d.text(Font::Din, size, R - w3 - w - w2 - 7, plan.lineY, head.amber, shared->name, w2 + 1);
-        d.text(Font::DinLight, size, R - w3 - w, plan.lineY, head.amber, who, w + 1);
+            d.text(Font::Din, size, end - w3 - w - w2 - 7, noteY, head.amber, shared->name, w2 + 1);
+        d.text(Font::DinLight, size, end - w3 - w, noteY, head.amber, who, w + 1);
         if (others > 0)
-            d.textRight(Font::Din, size, R, plan.lineY, head.amber, rest);
-        taken = w3 + w + w2 + 27;
+            d.textRight(Font::Din, size, end, noteY, head.amber, rest);
+        taken = noteY > plan.lineY ? 0 : w3 + w + w2 + 27;
     }
+    d.text(Font::Din, plan.name, L, plan.nameY, head.white, q.name,
+           R - L - w0 - gap - w1 - (squeezed && shared ? taken - 12 : 22));
+    d.text(Font::DinLight, big, R - w0 - gap - w1, plan.nameY - 1, red > .5f ? head.white : head.soft, word);
+    d.text(Font::Din, big, R - w0, plan.nameY - 1, head.white, since);
     const Text& line = q.state == State::NeedsYou   ? q.attention
                        : q.state == State::Awaiting ? q.awaits
                        : q.activity.empty()         ? q.prompt
                                                     : q.activity;
-    d.text(Font::DinLight, plan.line, L, plan.lineY, red > .5f ? head.white : head.soft, line, R - L - taken);
+    const Col   lineInk = red > .5f ? head.white : head.soft;
+    if (asked.empty())
+        d.text(Font::DinLight, plan.line, L, plan.lineY, lineInk, line, R - L - taken);
+    for (std::size_t k = 0; k < asked.size(); ++k)
+        d.text(Font::DinLight, plan.line, L, plan.lineY + static_cast<float>(k) * below, lineInk, asked[k],
+               R - L - (asked.size() == 1 ? taken : 0));
     d.claim();
-    d.block(L, plan.rule, R - L, 1.6f, 2, {.color = mix(hex(0x8b8e91), hex(0xc98078), red), .rough = .5f}, .5f, false);
+    // On a low plate the last line of a question comes so close to the rail that no rule fits between.
+    if (!asks || plan.rule < p.h - 14)
+        d.block(L, plan.rule, R - L, 1.6f, 2,
+                {.color = mix(hex(0x8b8e91), hex(0xc98078), red), .rough = .5f}, .5f, false);
 
     const AtLevel panels(f.g, f.panelLevel(i));
     const bool    fullContext = q.context > .8f;
@@ -635,7 +696,7 @@ void plate(Frame& f, Solids& s, const Shared& all, int i)
             tasksRow(d, *tasks, x, H - 20, std::min(R - x, 200.f), pen, small);
         d.claim();
         bars(d, hour, all.most, end + 26, R, H - 44, 42, 26, now);
-    } else if (low) {
+    } else if (low && !bare) {
         float x = L + d.text(Font::Din, 24, L, H - 21, pen.white, calls) + 5;
         // The name of the number gives way where the subagents need its room.
         const auto one = [&](int n, Label l) {
@@ -795,7 +856,7 @@ void messages(Frame& f, Solids& s)
             f.g.claim(c + V3{0, 0, -5.5f}, kX, kY, hw, hh);
         if (open > .6f)
             f.g.text(Font::Din, size, c + V3{-q.hw + size * 1.2f, size * .35f, -6.5f}, kX, kY,
-                     ink(.012f, .012f, .012f, smooth(.8f, 1, open)), q.q.m->words, 2 * q.hw - 2.3f * size);
+                     ink(0, 0, 0, smooth(.8f, 1, open)), q.q.m->words, 2 * q.hw - 2.3f * size);
     }
     if (lost && last) {
         // No free piece of a lane: their number stands on the block.
@@ -851,7 +912,7 @@ void whole(Frame& f, Solids& s, const Shared& all)
 
     const float deep = sat((1 - f.quiet) / .8f);
     const Col   white = ink(.9f, .9f, .88f);
-    const Col   dim   = ink(lerp(.46f, .8f, deep), lerp(.47f, .8f, deep), lerp(.48f, .8f, deep));
+    const Col   dim   = ink(lerp(.60f, .8f, deep), lerp(.61f, .8f, deep), lerp(.62f, .8f, deep));
     const float z    = kSheetZ - 3;
     const float mid  = std::max(wide ? 23.f : 19.f, 13.5f * ui / unit), num = mid * 1.26f, top = wide ? 92.f : 74.f;
     const Font  N = Font::Din, B = Font::DinLight;
@@ -870,8 +931,11 @@ void whole(Frame& f, Solids& s, const Shared& all)
     f.g.text(B, mid, {x + width(N, num, countText(sessions)) + 7, base, z}, kX, kY, dim, word);
     if (waiting) {
         const AtLevel lit(f.g, 1);
-        const Col     red = ink(1, .10f, .06f);
-        const float   xr  = x + ws + 18;
+        // Red words are too dark for this sheet, so they are light ones on a red tag.
+        const Col     red = ink(1, .95f, .93f);
+        const float   xr  = x + ws + 18, wide_ = wr - 18;
+        s.box({xr + wide_ / 2, base - num * .34f, kSheetZ + 1}, Axes{}, wide_ / 2 + 7, num * .52f, 3, 2,
+              {.color = {.34f, .012f, .010f, 1}, .rough = .55f, .shadow = false});
         f.g.text(N, num, {xr, base, z}, kX, kY, red, countText(waiting));
         f.g.text(B, mid, {xr + width(N, num, countText(waiting)) + 7, base, z}, kX, kY, red, asks);
     }
@@ -914,7 +978,7 @@ void draw(Frame& f)
 
     // The sheet that all heights are measured from.
     s.box({0, 0, kSheetZ + 30}, Axes{}, f.W * .9f, f.H, 30, 2,
-          {.color = hex(0x404244), .rough = .7f, .kind = 2, .shadow = false}, true);
+          {.color = hex(0x393b3d), .rough = .7f, .kind = 2, .shadow = false}, true);
 
     Shared all;
     all.beats = beats(f.scene, f.now);
@@ -933,7 +997,7 @@ void draw(Frame& f)
         plate(f, s, all, i);
     whole(f, s, all);
     messages(f, s);
-    stream(f, ink(.95f, .95f, .93f), ink(.70f, .71f, .71f), true);
+    stream(f, ink(.95f, .95f, .93f), ink(.86f, .87f, .87f), true);
 }
 
 } // namespace

@@ -13,14 +13,14 @@ void surface(inout Surf s, In i)
         s.color *= 0.965 + 0.07 * g;
         s.rough = saturate(s.rough + 0.10 * (g - 0.5));
         if (s.kind > 1.5) {
-            // The sheet was milled in passes: arcs of a wide cutter, which only show where
-            // the light falls.
-            float2 d    = (i.L.xy - studio[0].xy) / studio[0].z;
-            float  pool = exp(-dot(d, d));
-            float  y    = frac(i.L.y / 310) - 0.5;
-            float  arcs = sin((i.L.x + sqrt(1.2 - y * y * 4) * 170) * (6.28318 / 15));
-            s.color *= 0.88 + studio[0].w * pool;
-            s.color *= 1 + 0.032 * arcs * (0.25 + pool) * saturate(2 - pixelSize(i) * 0.5);
+            // A wide pool of light wanders over the sheet.
+            float2 d = (i.L.xy - studio[0].xy) / studio[0].z;
+            s.color *= 0.88 + studio[0].w * exp(-dot(d, d));
         }
+        // Solids are drawn into 11, 11 and 10 bits, whose steps show as bands in light this
+        // even. This spreads each step over the pixels, by less than one step of the screen.
+        float3 p = frac(i.pos.xyx * 0.1031);
+        p += dot(p, p.yzx + 33.33);
+        s.color *= 1 + (frac((p.x + p.y) * p.z) - 0.5) * float3(0.020, 0.020, 0.040);
     }
 }
